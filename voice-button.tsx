@@ -12,8 +12,6 @@
 // are read aloud in the person's voice (their preference), and the prompt asks for spoken answers while it runs
 // (`VoiceMode`, on the session's worker).
 
-import { MicIcon } from "@earendil-works/elanor-icons-react/mic";
-import { MicOffIcon } from "@earendil-works/elanor-icons-react/mic-off";
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import { type Context, reportError, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -24,6 +22,7 @@ import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcr
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore } from "react";
 import { resolved } from "./choice.ts";
 import { PausePreference, VoiceMode, VoicePreference, VoiceService, type Voices } from "./contract.ts";
+import { MicIcon, MicOffIcon } from "./icons.tsx";
 import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";

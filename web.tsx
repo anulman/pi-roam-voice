@@ -1,12 +1,12 @@
 // Voice mode on the page: the microphone beside Send in every session's composer and its line under the composer, the
 // Voice section of the person's own settings, the Speech service's look and Settings part, and the texts.
 
-import { MicIcon } from "@earendil-works/elanor-icons-react/mic";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { CloudIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { SpeechKind } from "./contract.ts";
+import { MicIcon } from "./icons.tsx";
 import { messages } from "./messages.ts";
 import { voicePlugin } from "./plugin.ts";
 import { SETTINGS_READ, SpeechSettings } from "./speech-settings.tsx";
