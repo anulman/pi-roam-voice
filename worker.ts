@@ -1,0 +1,190 @@
+// Voice mode on a session's worker: each person's switch of a conversation (`VoiceMode`, for whoever may send to the
+// session's agent), and the prompt section it turns on. A person's switch lives with their page's hold of it (closing
+// the page, losing Send or the linger after it ends it), so a voice mode nobody listens to anymore stops shaping the
+// prompt. Kept in memory on purpose: a page that comes back sets it again. And the Speech service's tools for the agents
+// (`badlogic__voice__speech`): read it, and for an Admin of Global set its address or drop its token from a shell.
+
+import {
+	agentTool,
+	bool,
+	defineFacet,
+	EpochMs,
+	type IdOf,
+	obj,
+	type PiRoamPrincipal,
+	str,
+	Workspace,
+} from "@earendil-works/pi-roam/v1";
+import { admitBySessionAccess, chord, defineExtension, section } from "@earendil-works/pi-roam/v1/worker";
+import {
+	answered,
+	defineTool,
+	getThingWith,
+	HarnessPlugins,
+	thingTools,
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import { SpeechKind, SpeechUrl, VoiceMode } from "./contract.ts";
+import { voicePlugin } from "./plugin.ts";
+
+/** What the section asks of the agent while voice mode is on (English: prompts are never translated). */
+export const VOICE_PROMPT = [
+	"The person is talking to you by voice: their messages are transcribed speech (expect recognition errors; read them",
+	"charitably), and your text replies are read aloud sentence by sentence. Reply in short, plain spoken sentences: no",
+	"Markdown, headings, lists, tables, code blocks, URLs or long file paths; say what matters and offer details on",
+	"request.",
+	"When you are about to use tools, first say in one short sentence what you are about to do: the person cannot see",
+	"your screen, and silence while you work is confusing. A direct answer needs no announcement.",
+	"Stay responsive: when the person talks over you, your run is stopped. Hand anything that takes more than a few",
+	"seconds (coding, commands, research, multi-step work) to a subagent with your subagent tools, if you have them:",
+	"give it a complete brief and do not wait for it, say in one sentence what you handed off, and end your turn. Do",
+	"quick lookups yourself. When the subagent reports, tell the person the outcome briefly.",
+].join(" ");
+
+/** Whose voice mode is on, per conversation of this worker (by its key): each person's language, if any. */
+const voices = new Map<string, Map<string, string | undefined>>();
+
+/** Sets `person`'s voice mode in `conversation`. */
+export function setVoice(conversation: string, person: string, on: boolean, language?: string): void {
+	const people = voices.get(conversation) ?? new Map<string, string | undefined>();
+	if (on) people.set(person, language);
+	else people.delete(person);
+	if (people.size > 0) voices.set(conversation, people);
+	else voices.delete(conversation);
+}
+
+/** A language's English name ("German" for "de"), for the prompt; the tag itself where the runtime has none. */
+export function languageName(language: string): string {
+	try {
+		return new Intl.DisplayNames(["en"], { type: "language" }).of(language) ?? language;
+	} catch {
+		return language;
+	}
+}
+
+/** The section's text: the spoken style, and the language to answer in when someone chose one other than English. */
+export function voicePrompt(language: string | undefined): string {
+	if (language === undefined || language.toLowerCase().split("-")[0] === "en") return VOICE_PROMPT;
+	const name = languageName(language);
+	return `${VOICE_PROMPT} Speak ${name}: reply in ${name}, since your replies are read aloud in ${name}.`;
+}
+
+/** The section of `conversation` (Durable's id as text): on while anyone's voice mode is on there. */
+export function voiceSection(conversation: string): string | undefined {
+	const people = voices.get(conversation);
+	if (people === undefined) return undefined;
+	// The language of whoever switched on last.
+	const languages = [...people.values()];
+	return voicePrompt(languages.at(-1));
+}
+
+/** The always-installed extension giving every conversation the `voice` section. */
+export const voiceExtension = defineExtension({
+	name: voicePlugin.id("voice"),
+	sections: [section("voice", ({ conversationId }) => voiceSection(String(conversationId)))],
+});
+
+/** Where the speech service's id comes from, as the tools' descriptions say it. */
+const SPEECH_FROM = `\`speech\` from ${agentTool(Workspace.name, "things")}({ kind: "badlogic__voice__speech" }) (it lives in Global)`;
+
+/** The speech service's id (its kind's). */
+type SpeechId = IdOf<typeof SpeechKind>;
+const SpeechId = str<SpeechId>({ min: 1, max: 100 });
+
+/** badlogic__voice__speech__read: the address and whether a token is set. */
+function readTool() {
+	return defineTool({
+		name: "read",
+		description: `Reads the speech service voice mode uses (${SPEECH_FROM}): its address and whether its token is set. Answers \`{ url, tokenSet }\`.`,
+		parameters: obj({ speech: SpeechId }),
+		structuredOutputSchema: obj({ url: str(), tokenSet: bool() }),
+		execute: async ({ speech }, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					const ref = await getThingWith(SpeechKind, speech, "read", ctx);
+					const watched = [await ref.url.watch(ctx), await ref.tokenSet.watch(ctx)] as const;
+					const answer = { url: watched[0].value, tokenSet: watched[1].value };
+					await Promise.all(watched.map((one) => one.stop()));
+					return answer;
+				}, context),
+			),
+	});
+}
+
+/** badlogic__voice__speech__configure: the address. */
+function configureTool() {
+	return defineTool({
+		name: "configure",
+		description: `Sets the speech service's address (${SPEECH_FROM}), as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
+		parameters: obj({ speech: SpeechId, url: SpeechUrl }),
+		structuredOutputSchema: obj({}),
+		execute: async ({ speech, url }, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					await (await getThingWith(SpeechKind, speech, "manage", ctx)).setUrl({ url }, ctx);
+					return {};
+				}, context),
+			),
+	});
+}
+
+/** badlogic__voice__speech__drop_token: a single-use address that takes the token from a shell. */
+function dropTool() {
+	return defineTool({
+		name: "drop_token",
+		description:
+			`Makes a single-use address (5 minutes) that takes the speech service's token (${SPEECH_FROM}) as a POST's ` +
+			"body, so the token never passes through a tool call or a transcript: pipe it from where it is kept on the " +
+			"server's machine, as `sed -n 's/^VOICE_TOKEN=//p' <file> | curl -fsS --data-binary @- <pi's origin><path>` " +
+			"(the Pi's own origin, as http://127.0.0.1:<port>). Needs Manage (Admin of Global). Answers `{ path, expiresAt }`.",
+		parameters: obj({ speech: SpeechId }),
+		structuredOutputSchema: obj({ path: str(), expiresAt: EpochMs }),
+		execute: async ({ speech }, _api, context) =>
+			answered(
+				await chord(
+					async (ctx) => (await getThingWith(SpeechKind, speech, "manage", ctx)).tokenDrop({}, ctx),
+					context,
+				),
+			),
+	});
+}
+
+export default defineFacet((host, self) => {
+	self.contribute(HarnessPlugins, [voiceExtension]);
+	thingTools(self, SpeechKind, {
+		description: "The speech service voice mode uses: its address, and its token set from a shell.",
+		tools: () => [readTool(), configureTool(), dropTool()],
+	});
+	host.serve(
+		VoiceMode,
+		({ conversation }, principal, _admitted, self) => {
+			// One object per person (and grant): their switch, which ends with it.
+			const person = principalKey(principal);
+			const on = self.writable(false);
+			self.open(
+				async () => person,
+				() => setVoice(conversation, person, false),
+			);
+			return {
+				on: () => self.derive([on], ([value]) => value),
+				set: async ({ on: next, language }) => {
+					setVoice(conversation, person, next, language);
+					on.set(next);
+					return null;
+				},
+			};
+		},
+		{ admit: admitBySessionAccess(VoiceMode) },
+	);
+});
+
+/** Who a switch is: the person, or the server and the session's worker (tests, server code). */
+function principalKey(principal: PiRoamPrincipal): string {
+	switch (principal.kind) {
+		case "person":
+			return `person:${principal.person}`;
+		case "worker":
+			return `worker:${principal.session}`;
+		default:
+			return principal.kind;
+	}
+}

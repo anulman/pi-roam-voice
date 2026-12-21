@@ -1,0 +1,107 @@
+// Voice mode's own pieces without a server: the person's room name and the commands the bridge passes, the service's
+// `/voices` read, a choice against the service's offer, the prompt section a person's switch turns on (its language),
+// and the microphone's refusals in words.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { isCommand, roomOf } from "../bridge.ts";
+import { languagesOf, resolved } from "../choice.ts";
+import { voicesOf } from "../speech.ts";
+import { microphoneError } from "../voice/engine.ts";
+import { setVoice, VOICE_PROMPT, voicePrompt, voiceSection } from "../worker.ts";
+import { FAKE_VOICES } from "./fake-speech.ts";
+
+describe("the bridge", () => {
+	it("gives each person a room of their own per conversation, in the service's pattern", () => {
+		const a = roomOf("s-1", "1", "ann");
+		assert.match(a, /^p2-[A-Za-z0-9_-]{3,160}$/);
+		assert.equal(a, roomOf("s-1", "1", "ann"));
+		assert.notEqual(a, roomOf("s-1", "1", "leo"));
+		assert.notEqual(a, roomOf("s-1", "2", "ann"));
+	});
+
+	it("passes the room's commands only, a sentence no longer than the service takes", () => {
+		for (const command of [
+			{ type: "reset" },
+			{ type: "vad", silence: 0.8 },
+			{ type: "config", engine: "supertonic", voice: "supertonic-F1", speed: 1 },
+			{ type: "speak", id: "a-0", text: "Hello." },
+			{ type: "cancel" },
+		])
+			assert.ok(isCommand(JSON.stringify(command)), command.type);
+		assert.equal(isCommand(JSON.stringify({ type: "speak", id: "a-0", text: "x".repeat(2001) })), false);
+		assert.equal(isCommand(JSON.stringify({ type: "join" })), false);
+		assert.equal(isCommand("not json"), false);
+		assert.equal(isCommand("null"), false);
+	});
+});
+
+describe("the service's voices", () => {
+	it("reads /voices, an engine without languages listing none", () => {
+		const voices = voicesOf(FAKE_VOICES);
+		assert.deepEqual(
+			voices?.engines.map((engine) => [engine.id, engine.voices.length, engine.languages.length, engine.streaming]),
+			[
+				["supertonic", 2, 2, false],
+				["pocket", 1, 0, true],
+			],
+		);
+		assert.deepEqual(voices?.default, { engine: "supertonic", voice: "supertonic-F1", language: "en" });
+		assert.equal(voicesOf({ nothing: true }), null);
+		assert.equal(voicesOf(null), null);
+	});
+
+	it("resolves a choice against the offer: the service's default for none, its engine's default for a lost voice", () => {
+		const voices = voicesOf(FAKE_VOICES);
+		assert.deepEqual(resolved(voices, null), {
+			engine: "supertonic",
+			voice: "supertonic-F1",
+			speed: 1.05,
+			language: "en",
+		});
+		assert.deepEqual(resolved(voices, { engine: "supertonic", voice: "supertonic-M1", speed: 1.2, language: "de" }), {
+			engine: "supertonic",
+			voice: "supertonic-M1",
+			speed: 1.2,
+			language: "de",
+		});
+		// A voice the service no longer has: its engine's first; an English-only engine: no language.
+		assert.deepEqual(resolved(voices, { engine: "pocket", voice: "pocket-gone", speed: 1, language: "de" }), {
+			engine: "pocket",
+			voice: "pocket-alba",
+			speed: 1,
+		});
+		assert.deepEqual(
+			languagesOf(voices?.engines[0]).map((language) => language.id),
+			["en", "de"],
+		);
+	});
+});
+
+describe("the prompt section", () => {
+	it("is on while anyone's voice mode is on in the conversation, in the language of the last to switch on", () => {
+		assert.equal(voiceSection("7"), undefined);
+		setVoice("7", "person:ann", true, "en");
+		assert.equal(voiceSection("7"), VOICE_PROMPT);
+		assert.equal(voiceSection("8"), undefined, "another conversation");
+		setVoice("7", "person:leo", true, "de");
+		assert.match(voiceSection("7") ?? "", /Speak German: reply in German/);
+		setVoice("7", "person:leo", false);
+		assert.equal(voiceSection("7"), VOICE_PROMPT);
+		setVoice("7", "person:ann", false);
+		assert.equal(voiceSection("7"), undefined);
+		assert.equal(voicePrompt("en-GB"), VOICE_PROMPT);
+		assert.equal(voicePrompt(undefined), VOICE_PROMPT);
+	});
+});
+
+describe("the microphone's refusals", () => {
+	it("says what to do", () => {
+		const denied = new Error("Permission denied");
+		denied.name = "NotAllowedError";
+		assert.match(microphoneError(denied), /allow it for this site/);
+		const busy = new Error("busy");
+		busy.name = "NotReadableError";
+		assert.match(microphoneError(busy), /in use/);
+	});
+});
