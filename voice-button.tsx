@@ -3,8 +3,7 @@
 // unlocked in that tap); on, it is an orb showing what voice mode does (listening, hearing you, the agent working,
 // preparing speech, speaking) that pulses with the sound, beside a mute switch. A tap on the orb stops the speech while
 // an answer is read, lets blocked audio play, else turns voice mode off. The state and an error are its label and
-// title, and a line under the composer while voice mode is on (`VoiceStatus`: the state, what was heard last, what is
-// said now, an error).
+// title; under the composer only an error shows, while it lasts (`VoiceStatus`).
 //
 // The engine (`voice/engine.ts`, p2's) is one per conversation shown: leaving the conversation (another session, a
 // subagent's tab) suspends its voice mode, coming back starts it again until a tap turns it off; closing the page ends
@@ -48,25 +47,18 @@ const live = {
 	},
 };
 
-/**
- * The line under the composer while voice mode runs in its conversation: the state, then an error, the sentence said
- * now or what was heard last.
- */
+/** Under the composer: voice mode's error in its conversation, while it lasts; nothing while voice mode works. */
 export function VoiceStatus({ where }: ComposerButtonProps) {
-	const { t } = useMessages(messages);
 	useSyncExternalStore(live.subscribe, () => live.version);
 	if (where.session === undefined || where.conversation === undefined) return null;
 	const engine = live.engines.get(`${where.session}#${where.conversation}`);
-	// Off after a failure, the failure stays said until the next start.
-	if (engine === undefined || (!engine.running && engine.phase !== "error")) return null;
-	const state = engine.waiting > 0 ? t("waiting", engine.waiting) : t(phaseKey(engine.phase));
-	const said = engine.error ?? engine.saying ?? engine.heard;
+	// Only an error, while it lasts (a failure that turned voice mode off stays until the next start); the orb shows
+	// the state.
+	const error = engine?.error;
+	if (engine === undefined || error === undefined || (!engine.running && engine.phase !== "error")) return null;
 	return (
-		<span aria-live="polite" className={styles.line} data-voice-line={engine.phase}>
-			<span className={styles.state}>{state}</span>
-			{said === undefined ? null : (
-				<span className={engine.error === undefined ? styles.said : styles.failed}>{said}</span>
-			)}
+		<span aria-live="polite" className={styles.failed} data-voice-line="error" role="alert">
+			{error}
 		</span>
 	);
 }

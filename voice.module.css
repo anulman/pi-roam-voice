@@ -108,29 +108,8 @@
 	}
 }
 
-/* The line under the composer: the state, then what is said or heard, or an error. */
-.line {
-	display: flex;
-	gap: 0.5em;
-	max-inline-size: 100%;
-	overflow: hidden;
-	font-size: 0.8125rem;
-	color: var(--semantic-color-text-secondary);
-}
-
-.state {
-	flex: none;
-}
-
-.said {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: var(--semantic-color-text-primary);
-}
-
+/* Under the composer: an error, in plain words. */
 .failed {
-	overflow: hidden;
-	text-overflow: ellipsis;
+	font-size: 0.8125rem;
 	color: var(--semantic-color-text-negative);
 }

@@ -9,8 +9,8 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 
 - **Turn it on:** tap the microphone beside Send in a session. The first time, the browser asks for the microphone.
   The microphone becomes an orb: listening (breathing), hearing you (green), the agent working (spinning amber),
-  preparing speech (faint violet), speaking (violet). It pulses with the sound. A line under the composer shows the
-  state, what you said last, the sentence being read, or an error.
+  preparing speech (faint violet), speaking (violet). It pulses with the sound. Nothing shows under the composer while
+  voice mode works; an error shows there in plain words until it is fixed.
 - **Talk.** Each pause sends what you said as your message. Talk over an answer to stop it; say "stop" (or "be
   quiet", "never mind") to stop the agent too.
 - **Tap the orb** while an answer is read to stop the reading; tap it again to turn voice mode off. The small
@@ -84,7 +84,7 @@ its `/room` WebSocket, `/voices` and `/speak`.
 | `routes.ts` | a voice's sample, the voice log, the token drop's address |
 | `worker.ts` | `VoiceMode` on the session's worker and the `voice` prompt section |
 | `web.tsx` | the page's registrations |
-| `voice-button.tsx` | the composer's microphone and the line under the composer |
+| `voice-button.tsx` | the composer's microphone and orb, and an error under the composer |
 | `voice-settings.tsx` | the Voice section of the person's settings |
 | `speech-settings.tsx`, `autosave-row.tsx` | the Speech service's Settings part |
 | `choice.ts`, `page-fetch.ts` | a voice against the service's offer; samples and the voice log from the page |
