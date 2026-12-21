@@ -8,6 +8,7 @@ import { isCommand, roomOf } from "../bridge.ts";
 import { languagesOf, resolved } from "../choice.ts";
 import { voicesOf } from "../speech.ts";
 import { microphoneError } from "../voice/engine.ts";
+import { Interruption, isEcho } from "../voice/interruption.ts";
 import { setVoice, VOICE_PROMPT, voicePrompt, voiceSection } from "../worker.ts";
 import { FAKE_VOICES } from "./fake-speech.ts";
 
@@ -103,5 +104,54 @@ describe("the microphone's refusals", () => {
 		const busy = new Error("busy");
 		busy.name = "NotReadableError";
 		assert.match(microphoneError(busy), /in use/);
+	});
+});
+
+describe("the agent's echo", () => {
+	const said = [
+		"Okay, I'll stay quiet until there's news.",
+		"The voice subagent is still publishing. I'll tell you when the voice subagent's report comes.",
+	];
+
+	it("takes the agent's speech heard back for its echo, as recognition hears it", () => {
+		assert.ok(isEcho("Okay, I'll stay quiet until there's news.", said));
+		// Recognition splits a compound and misses a word.
+		assert.ok(isEcho("voice sub agents report.", said));
+		assert.ok(isEcho("The voice sub agent is still public.", said));
+	});
+
+	it("keeps the speaker's own words, and short replies even in the agent's words", () => {
+		assert.equal(isEcho("No, publish it to my account instead.", said), false);
+		assert.equal(isEcho("okay stop", said), false);
+		assert.equal(isEcho("Stay quiet", said), false);
+	});
+
+	it("drops an echo whose transcript arrives just after the speech ended, and one that overlapped it", () => {
+		let now = 0;
+		let speaking = true;
+		let echoing = true;
+		const did: string[] = [];
+		const interruption = new Interruption({
+			state: () => ({ busy: true, speaking, echoing, chatMode: false, agentName: undefined, said: () => said }),
+			cutSpeech: () => did.push("cut"),
+			stopRun: () => did.push("stop"),
+			dropStream: () => {},
+			log: () => {},
+			now: () => now,
+		});
+		// It starts while the agent speaks; its final comes after the speech stopped, within the tail.
+		interruption.speechStart();
+		speaking = false;
+		now = 1000;
+		assert.deepEqual(interruption.final("The voice sub agent is still public."), { text: undefined, stopped: false });
+		// Long after: an utterance that never overlapped the speech is the person's, whatever its words.
+		echoing = false;
+		interruption.speechStart();
+		assert.equal(
+			interruption.final("Okay, I'll stay quiet until there's news.").text,
+			"Okay, I'll stay quiet until there's news.",
+		);
+		// Only the person's message stopped the run (as any message while the agent works); the echo did nothing.
+		assert.deepEqual(did, ["stop"]);
 	});
 });

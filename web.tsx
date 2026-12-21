@@ -26,6 +26,9 @@ export default defineFacet((_host, self) => {
 		title: messages.message("speech"),
 		icon: CloudIcon,
 		views: [],
+		// Configuration, not content: it shapes how voice mode works everywhere below Global (Settings lists it with
+		// the configuration, shared through its place).
+		configuration: true,
 		settings: { component: SpeechSettings, read: SETTINGS_READ },
 	});
 	self.contribute(Translations, messages.translations);

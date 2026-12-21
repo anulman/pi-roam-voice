@@ -23,15 +23,17 @@
 //
 // Ported from p2's voice plugin (apps/p2/plugins/voice/engine.ts) by way of the game lab's copy: the room's address is
 // a single-use one asked for at each connect, the conversation is followed through the page's `overlap`. Added for
-// phones: the playback context is made and unlocked in the tap that starts voice mode (iOS Safari lets audio start
-// only in a gesture), and coming back to the page (a locked screen, another app) takes the screen's wake lock again
-// and resumes the audio, or asks for a tap where the browser holds it back.
+// phones: the playback context is made and unlocked right after the microphone opened (never before it: see `start`),
+// and coming back to the page (a locked screen, another app) takes the screen's wake lock again and resumes the audio,
+// or asks for a tap where the browser holds it back. Added against echoes: the agent's own speech heard back is
+// dropped also when its transcript arrives just after the speech ended, and when recognition heard it a little
+// differently (`interruption.ts`, `isEcho`).
 
 import { type Watchable, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { Action, ConversationView } from "@earendil-works/pi-roam/v1/web";
 import { responses } from "./answers.ts";
 import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.ts";
-import { Interruption } from "./interruption.ts";
+import { ECHO_TAIL_MS, Interruption } from "./interruption.ts";
 import { SpeechPlayback } from "./playback.ts";
 import { bargeInPhase, echoCancellationFor } from "./policy.ts";
 import {
@@ -136,6 +138,9 @@ const SPEAK_TIMEOUT_MS = 120_000;
 const MAX_IN_ROOM = 8;
 /** How long `AudioContext.resume()` may take before the audio counts as blocked (it stays pending without a gesture). */
 const RESUME_WAIT_MS = 1500;
+/** How long, and how many of, the sentences asked of the room count for the echo check. */
+const SPOKEN_KEPT_MS = 60_000;
+const SPOKEN_KEPT = 40;
 /** How long the last transcript and a passing error stay visible. */
 const HEARD_MS = 5000;
 const ERROR_MS = 8000;
@@ -232,6 +237,7 @@ export class VoiceEngine {
 			return {
 				busy: this.#busy,
 				speaking: this.#speaking(),
+				echoing: this.#speaking() || Date.now() - this.#spokeAt < ECHO_TAIL_MS,
 				chatMode: chat?.chatMode ?? false,
 				agentName: chat?.agentName,
 				said: () => this.#recentAnswers(),
@@ -249,6 +255,10 @@ export class VoiceEngine {
 		},
 		log: (message) => this.#log(message),
 	});
+	/** When the agent's speech last started or ended playing (its echo's tail is measured from it). */
+	#spokeAt = 0;
+	/** The sentences asked of the room lately, with when (the echo check's words). */
+	readonly #spoken: { text: string; at: number }[] = [];
 	/** pibot's `ignoreMicUntil`. */
 	#ignoreMicUntil = 0;
 	#busy = false;
@@ -285,7 +295,11 @@ export class VoiceEngine {
 		setMicInputBlockedUntil: (time) => {
 			this.#ignoreMicUntil = time;
 		},
-		onSpeakingChange: () => this.#update(),
+		onSpeakingChange: () => {
+			// Speech starting or ending: its echo may still be heard for a moment after.
+			this.#spokeAt = Date.now();
+			this.#update();
+		},
 		onPlaybackAudio: (samples, sampleRate) => this.#bargeInDetector.handlePlaybackAudio(samples, sampleRate),
 		onLevel: (level) => {
 			this.level = level;
@@ -421,9 +435,6 @@ export class VoiceEngine {
 		addEventListener("pagehide", this.#onHide);
 		document.addEventListener("visibilitychange", this.#onHide);
 		try {
-			// Still in the tap (nothing awaited yet): the playback context is made and unlocked now, as iOS Safari lets
-			// audio start only in a gesture; the microphone's permission prompt comes after.
-			this.#playback.unlock();
 			// pibot's startRecognition, with the echo canceller; headphones turn it off right after (`#followOutput`).
 			this.#echoCancellation = true;
 			const micStream = await this.#openMicrophone(true);
@@ -440,6 +451,11 @@ export class VoiceEngine {
 			this.#micSource.connect(micProcessor);
 			micProcessor.connect(micAudioContext.destination);
 			this.#micProcessor = micProcessor;
+			// The playback context only now, after the microphone opened, as p2 does: made before it, Android's and iOS's
+			// echo cancellation leave the agent's speech in the microphone (the output opens outside the call's audio
+			// mode). Still within the tap's activation where the permission was given before: unlocked now; else the
+			// audio waits for the next tap (`audioBlocked`).
+			this.#playback.unlock();
 			this.#log(`local STT started: browserRate=${micAudioContext.sampleRate} ${this.#describe(micAudioContext)}`);
 			// A suspended microphone context stops the microphone (its processor no longer runs).
 			micAudioContext.onstatechange = () => {
@@ -900,14 +916,19 @@ export class VoiceEngine {
 		this.#update();
 	}
 
-	/** The text of the latest answers, which the agent may be saying now (to tell its echo from the speaker). */
+	/**
+	 * What the agent may be saying now or said a moment ago (to tell its echo from the speaker): the latest answers'
+	 * text, and the sentences asked of the room lately (an answer cut or older than the latest two included).
+	 */
 	#recentAnswers(): string[] {
 		const view = this.#currentView();
-		return view
+		const answers = view
 			? responses(view)
 					.slice(-2)
 					.map((answer) => answer.text)
 			: [];
+		const since = Date.now() - SPOKEN_KEPT_MS;
+		return [...answers, ...this.#spoken.filter((one) => one.at >= since).map((one) => one.text)];
 	}
 
 	#onView(view: ConversationView | null): void {
@@ -1026,6 +1047,8 @@ export class VoiceEngine {
 			const { id, text } = next;
 			this.#expect(id);
 			this.#send({ type: "speak", id, text });
+			this.#spoken.push({ text, at: Date.now() });
+			if (this.#spoken.length > SPOKEN_KEPT) this.#spoken.splice(0, this.#spoken.length - SPOKEN_KEPT);
 			this.#log(`sentence ${id}: ${text.length} chars, asked`);
 		}
 	}

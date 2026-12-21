@@ -63,6 +63,19 @@ export function VoiceStatus({ where }: ComposerButtonProps) {
 	);
 }
 
+/** Every engine made in this page, by conversation (several composers may show one). */
+const all = new Map<string, Set<VoiceEngine>>();
+
+/** Whether another engine of conversation `key` runs: its microphone would hear the same answers. */
+function othersRunning(key: string, engine: VoiceEngine): boolean {
+	return [...(all.get(key) ?? [])].some((other) => other !== engine && other.running);
+}
+
+/** Stops the other engines of conversation `key`: one microphone and one playback per conversation. */
+function stopOthers(key: string, engine: VoiceEngine): void {
+	for (const other of all.get(key) ?? []) if (other !== engine) other.stop();
+}
+
 /** The composer's voice control: only in a session's conversation. */
 export function VoiceButton({ where }: ComposerButtonProps) {
 	if (where.session === undefined || where.conversation === undefined) return null;
@@ -142,6 +155,7 @@ function VoiceControl({
 			engine.stop();
 		} else {
 			remembered.add(key);
+			stopOthers(key, engine);
 			void engine.start();
 		}
 	};
@@ -261,12 +275,23 @@ function useVoiceEngine({ session, conversation, feed, serviceHeld, voices, choi
 	// later: a mount taken back at once (StrictMode's replay) never starts a second microphone.
 	useEffect(() => {
 		live.engines.set(key, engine);
-		const starting = remembered.has(key) && !engine.running ? setTimeout(() => void engine.start()) : undefined;
+		const mine = all.get(key) ?? new Set<VoiceEngine>();
+		mine.add(engine);
+		all.set(key, mine);
+		const starting =
+			remembered.has(key) && !engine.running
+				? setTimeout(() => {
+						// One microphone per conversation in the page: a second composer of it (another pane) starts none.
+						if (!othersRunning(key, engine)) void engine.start();
+					})
+				: undefined;
 		return () => {
 			clearTimeout(starting);
 			// Leaving the conversation suspends its voice mode; it stays remembered.
 			engine.stop();
 			if (live.engines.get(key) === engine) live.engines.delete(key);
+			mine.delete(engine);
+			if (mine.size === 0) all.delete(key);
 			live.changed();
 		};
 	}, [engine, key]);

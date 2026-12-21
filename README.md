@@ -25,26 +25,66 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 - Leaving a conversation suspends its voice mode; coming back starts it again until you turn it off. Closing the page
   ends it.
 
-## Setting it up (the owner)
+## Install
 
-The **Speech service** (`badlogic.voice.speech`) is seeded in Global, so every session reaches it. Its Settings
-(Global's Settings → What is here → Speech service) take the service's address (`https://voice.mariozechner.at`) and
-its token. The token is kept in Pi's Secrets; no page and no worker ever gets it back. The microphone shows only once
-both are set.
+Pi Roam isn't on npm yet. Into a running Pi: **Add plugin** on the Plugins page with this repository's address
+(`https://github.com/badlogic/pi-roam-voice`), or from a terminal on the Pi's machine:
+
+```sh
+pi-roam plugin install https://github.com/badlogic/pi-roam-voice
+```
+
+The plugin has no runtime dependencies (Pi Roam, React and Elanor are the running Pi's). Its `devDependencies` point
+at a local release of Pi Roam (`file:` tarballs on the author's machine), for checking and testing only. To develop it
+elsewhere, make a local release from a Pi Roam checkout and point the `file:` paths (in `devDependencies` and
+`overrides`) at its tarballs; Pi Roam's `docs/writing-plugins.md` ("Before Pi Roam is on npm") shows the command:
+
+```sh
+npm run release:roam:local -- --out ~/pi-roam-release --skip-test   # in the Pi Roam checkout
+```
+
+## The speech service
+
+Voice mode needs a speech service: p2's **sts-server** (speech to text with Silero VAD and Parakeet TDT 0.6B v3; text
+to speech with Supertonic 3, Kokoro and Kyutai Pocket TTS; CPU only). Voice mode uses its `/room` WebSocket, `GET
+/voices` and `POST /speak`, each with `Authorization: Bearer $VOICE_TOKEN`. The copy in Pi's repository
+(`apps/p2/voice-server`) is an older version without `/room` and does not work with this plugin; use sts-server
+(`earendil-works/sts-server`).
+
+Run it as voice.mariozechner.at does: its Docker image behind an https reverse proxy, with the token in an `.env`
+file:
+
+```sh
+git clone https://github.com/earendil-works/sts-server && cd sts-server
+docker build -t p2-voice .
+echo "VOICE_TOKEN=$(openssl rand -hex 32)" > .env
+docker run -d --restart unless-stopped --env-file .env -p 8000:8000 p2-voice
+curl -s http://localhost:8000/health    # {"ok": true}
+```
+
+Then put it behind https (Caddy, for example: `voice.example.com { reverse_proxy localhost:8000 }`).
+
+## Setting it up in your Pi (the owner)
+
+The **Speech service** (`badlogic.voice.speech`) is seeded in Global, so every session reaches it. It is configuration:
+Global's Settings lists it with the configuration. Its Settings take the service's address
+(`https://voice.example.com`) and its token. The token is kept in Pi's Secrets; no page and no worker ever gets it
+back. The microphone shows only once both are set.
 
 To set the token from a shell on the server's machine without it appearing anywhere else (not in a form, a tool call
 or a transcript), the Speech service makes a single-use address valid for 5 minutes (its `tokenDrop`; for an agent
 that is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a POST's body:
 
 ```sh
-sed -n 's/^VOICE_TOKEN=//p' ~/voice.mariozechner.at/.env | curl -fsS --data-binary @- "http://127.0.0.1:<port><path>"
+sed -n 's/^VOICE_TOKEN=//p' .env | curl -fsS --data-binary @- "https://<your pi><path>"
 ```
 
 Agents also get `badlogic__voice__speech__read` (the address, whether the token is set) and `__configure` (the
 address, Admin of Global).
 
-The speech service is p2's (`sts-server`, see `apps/p2/voice-server/` and `~/voice.mariozechner.at`). Pi Roam talks to
-its `/room` WebSocket, `/voices` and `/speak`.
+## Turning it on
+
+Open a session, tap the microphone beside Send, and allow the microphone. Pick your voice in Your settings → Voice.
 
 ## Design
 
