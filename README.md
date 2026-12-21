@@ -45,35 +45,50 @@ npm run release:roam:local -- --out ~/pi-roam-release --skip-test   # in the Pi 
 
 ## The speech service
 
-Voice mode needs a speech service: p2's **sts-server** (speech to text with Silero VAD and Parakeet TDT 0.6B v3; text
-to speech with Supertonic 3, Kokoro and Kyutai Pocket TTS; CPU only). Voice mode uses its `/room` WebSocket, `GET
-/voices` and `POST /speak`, each with `Authorization: Bearer $VOICE_TOKEN`. The copy in Pi's repository
-(`apps/p2/voice-server`) is an older version without `/room` and does not work with this plugin; use sts-server
-(`earendil-works/sts-server`, not public yet).
+Voice mode needs a speech service: [sts-server](https://github.com/earendil-works/sts-server) (speech to text with
+Silero VAD and Parakeet TDT 0.6B v3; text to speech with Supertonic 3, Kokoro and Kyutai Pocket TTS; CPU only, one
+Docker image with the models baked in). Voice mode uses its `/room` WebSocket, `GET /voices` and `POST /speak`, each
+with `Authorization: Bearer $VOICE_TOKEN`. (The older copy in Pi's repository, `apps/p2/voice-server`, has no `/room`
+and doesn't work with this plugin.)
 
-Run it as voice.mariozechner.at does: its Docker image behind an https reverse proxy, with the token in an `.env`
-file:
+Run it as its README says: build the image, keep the token in `.env`, start it with Docker Compose, and put it behind
+an https reverse proxy:
 
 ```sh
 git clone https://github.com/earendil-works/sts-server && cd sts-server
-docker build -t p2-voice .
+docker build -t sts-server .
 echo "VOICE_TOKEN=$(openssl rand -hex 32)" > .env
-docker run -d --restart unless-stopped --env-file .env -p 8000:8000 p2-voice
-curl -s http://localhost:8000/health    # {"ok": true}
+cat > docker-compose.yml <<'YAML'
+services:
+  speech:
+    image: sts-server
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"
+YAML
+docker compose up -d
+curl -s http://127.0.0.1:8000/health   # {"ok": true}
 ```
 
-Then put it behind https (Caddy, for example: `voice.example.com { reverse_proxy localhost:8000 }`).
+Then route a domain to it (Caddy: `voice.example.com { reverse_proxy 127.0.0.1:8000 }`). Its other settings
+(engines, default voice, the pause that ends an utterance) are environment variables, listed in its README.
 
 ## Setting it up in your Pi (the owner)
 
 The **Speech service** (`badlogic.voice.speech`) is seeded in Global, so every session reaches it. It is configuration:
-Global's Settings lists it with the configuration. Its Settings take the service's address
-(`https://voice.example.com`) and its token. The token is kept in Pi's Secrets; no page and no worker ever gets it
-back. The microphone shows only once both are set.
+Global's Settings (Settings → What is here, under Configuration) lists it. Point it at your sts-server:
 
-To set the token from a shell on the server's machine without it appearing anywhere else (not in a form, a tool call
-or a transcript), the Speech service makes a single-use address valid for 5 minutes (its `tokenDrop`; for an agent
-that is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a POST's body:
+1. **Address:** your service's https address, `https://voice.example.com` (no trailing slash needed).
+2. **Token:** the `VOICE_TOKEN` from its `.env`, in New token. It is kept in Pi's Secrets; no page and no worker ever
+   gets it back, and the field clears once it is stored.
+
+Its Voices row then counts the service's engines and voices (or says why it doesn't answer). The microphone shows in
+the composers once both are set.
+
+Or set the token from a shell on the server's machine without it appearing anywhere else (not in a form, a tool call
+or a transcript): the Speech service makes a single-use address valid for 5 minutes (its `tokenDrop`; for an agent that
+is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a POST's body:
 
 ```sh
 sed -n 's/^VOICE_TOKEN=//p' .env | curl -fsS --data-binary @- "https://<your pi><path>"
