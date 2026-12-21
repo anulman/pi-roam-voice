@@ -49,7 +49,7 @@ Voice mode needs a speech service: p2's **sts-server** (speech to text with Sile
 to speech with Supertonic 3, Kokoro and Kyutai Pocket TTS; CPU only). Voice mode uses its `/room` WebSocket, `GET
 /voices` and `POST /speak`, each with `Authorization: Bearer $VOICE_TOKEN`. The copy in Pi's repository
 (`apps/p2/voice-server`) is an older version without `/room` and does not work with this plugin; use sts-server
-(`earendil-works/sts-server`).
+(`earendil-works/sts-server`, not public yet).
 
 Run it as voice.mariozechner.at does: its Docker image behind an https reverse proxy, with the token in an `.env`
 file:
