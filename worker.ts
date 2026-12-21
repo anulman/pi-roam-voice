@@ -127,10 +127,10 @@ function configureTool() {
 	});
 }
 
-/** badlogic__voice__speech__drop_token: a single-use address that takes the token from a shell. */
+/** badlogic__voice__speech__drop: a single-use address that takes the token from a shell. */
 function dropTool() {
 	return defineTool({
-		name: "drop_token",
+		name: "drop",
 		description:
 			`Makes a single-use address (5 minutes) that takes the speech service's token (${SPEECH_FROM}) as a POST's ` +
 			"body, so the token never passes through a tool call or a transcript: pipe it from where it is kept on the " +

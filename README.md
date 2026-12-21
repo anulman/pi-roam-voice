@@ -34,7 +34,7 @@ both are set.
 
 To set the token from a shell on the server's machine without it appearing anywhere else (not in a form, a tool call
 or a transcript), the Speech service makes a single-use address valid for 5 minutes (its `tokenDrop`; for an agent
-that is Admin of Global, `badlogic__voice__speech__drop_token`), which takes the token as a POST's body:
+that is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a POST's body:
 
 ```sh
 sed -n 's/^VOICE_TOKEN=//p' ~/voice.mariozechner.at/.env | curl -fsS --data-binary @- "http://127.0.0.1:<port><path>"
