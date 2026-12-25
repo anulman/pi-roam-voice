@@ -1,15 +1,16 @@
 // Voice mode on a session's worker: each person's switch of a conversation (`VoiceMode`, for whoever may send to the
 // session's agent), and the prompt section it turns on. A person's switch lives with their page's hold of it (closing
 // the page, losing Send or the linger after it ends it), so a voice mode nobody listens to anymore stops shaping the
-// prompt. Kept in memory on purpose: a page that comes back sets it again. And the Speech service's tools for the agents
-// (`badlogic__voice__speech`): read it, and for an Admin of Global set its address or drop its token from a shell.
+// prompt. Kept in memory on purpose: a page that comes back sets it again. And the agents' tools over the Speech service
+// (`badlogic__voice__speech`), given through the speech service tools in effect (`SpeechToolsKind`): read it, and for an
+// Admin of Global set its address or drop its token from a shell.
 
 import {
+	agentKind,
 	agentTool,
 	bool,
 	defineFacet,
 	EpochMs,
-	type IdOf,
 	obj,
 	type PiRoamPrincipal,
 	str,
@@ -21,9 +22,10 @@ import {
 	defineTool,
 	getThingWith,
 	HarnessPlugins,
-	thingTools,
+	switchedTools,
+	switchesTools,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { SpeechKind, SpeechUrl, VoiceMode } from "./contract.ts";
+import { SPEECH_SWITCHES, SpeechId, SpeechKind, SpeechToolsKind, SpeechUrl, VoiceMode } from "./contract.ts";
 import { voicePlugin } from "./plugin.ts";
 
 /** What the section asks of the agent while voice mode is on (English: prompts are never translated). */
@@ -86,14 +88,16 @@ export const voiceExtension = defineExtension({
 /** Where the speech service's id comes from, as the tools' descriptions say it. */
 const SPEECH_FROM = `\`speech\` from ${agentTool(Workspace.name, "things")}({ kind: "badlogic__voice__speech" }) (it lives in Global)`;
 
-/** The speech service's id (its kind's). */
-type SpeechId = IdOf<typeof SpeechKind>;
-const SpeechId = str<SpeechId>({ min: 1, max: 100 });
+/** The tools' namespace: the speech service kind's agent form, with its one line in every request. */
+export const SPEECH = {
+	name: agentKind(SpeechKind.name),
+	description: "The speech service voice mode uses: its address, and its token set from a shell.",
+};
 
 /** badlogic__voice__speech__read: the address and whether a token is set. */
 function readTool() {
 	return defineTool({
-		name: "read",
+		name: agentTool(SpeechKind.name, "read"),
 		description: `Reads the speech service voice mode uses (${SPEECH_FROM}): its address and whether its token is set. Answers \`{ url, tokenSet }\`.`,
 		parameters: obj({ speech: SpeechId }),
 		structuredOutputSchema: obj({ url: str(), tokenSet: bool() }),
@@ -113,7 +117,7 @@ function readTool() {
 /** badlogic__voice__speech__configure: the address. */
 function configureTool() {
 	return defineTool({
-		name: "configure",
+		name: agentTool(SpeechKind.name, "configure"),
 		description: `Sets the speech service's address (${SPEECH_FROM}), as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
 		parameters: obj({ speech: SpeechId, url: SpeechUrl }),
 		structuredOutputSchema: obj({}),
@@ -130,7 +134,7 @@ function configureTool() {
 /** badlogic__voice__speech__drop: a single-use address that takes the token from a shell. */
 function dropTool() {
 	return defineTool({
-		name: "drop",
+		name: agentTool(SpeechKind.name, "drop"),
 		description:
 			`Makes a single-use address (5 minutes) that takes the speech service's token (${SPEECH_FROM}) as a POST's ` +
 			"body, so the token never passes through a tool call or a transcript: pipe it from where it is kept on the " +
@@ -150,9 +154,13 @@ function dropTool() {
 
 export default defineFacet((host, self) => {
 	self.contribute(HarnessPlugins, [voiceExtension]);
-	thingTools(self, SpeechKind, {
-		description: "The speech service voice mode uses: its address, and its token set from a shell.",
-		tools: () => [readTool(), configureTool(), dropTool()],
+	switchedTools(self, SpeechToolsKind, [readTool(), configureTool(), dropTool()], SPEECH);
+	// The set's own make, config and switch, in the same namespace: no line more in every request.
+	switchesTools(self, SpeechToolsKind, {
+		namespace: SPEECH,
+		makes: "a speech service",
+		names: SPEECH_SWITCHES,
+		seed: "Speech service tools",
 	});
 	host.serve(
 		VoiceMode,

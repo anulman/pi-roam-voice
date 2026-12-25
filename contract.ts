@@ -3,6 +3,8 @@
 // - the Speech service (`badlogic.voice.speech`): the speech service's address and whether its token is set, one in
 //   Pi, seeded in Global so every session reaches it; the token is kept in Secrets and never leaves the server. Admins
 //   of Global (the owner) manage it.
+// - the speech service tools (`badlogic.voice.tools`): the set a place's agents get the tools over the speech service
+//   from. Voice mode itself never depends on it.
 // - `VoiceService` (on the server): the service's engines and voices for every person, and a single-use address of a
 //   conversation's voice room for a person who may send to its agent.
 // - `VoiceMode` (on a session's worker): a person's voice mode in one conversation, which turns the prompt section on
@@ -16,6 +18,8 @@ import {
 	arr,
 	bool,
 	EpochMs,
+	editor,
+	type IdOf,
 	method,
 	nul,
 	num,
@@ -29,7 +33,7 @@ import {
 	union,
 	viewer,
 } from "@earendil-works/pi-roam/v1";
-import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { ConversationKey, toolSwitches } from "@earendil-works/pi-roam/v1/harness";
 import { messages } from "./messages.ts";
 import { voicePlugin } from "./plugin.ts";
 
@@ -76,6 +80,8 @@ export type VoiceChoice = Static<typeof VoiceChoice>;
 /** The speech service: one in Pi, in Global; its address and whether its token is set (the token stays in Secrets). */
 export const SpeechKind = voicePlugin.thing("speech", {
 	version: 1,
+	// Agents never make one: they disable it at a place only as Admin, people as Editor.
+	placeAtLeast: { people: editor, agents: admin },
 	state: { url: str(), tokenSet: bool() },
 	methods: {
 		/** Sets the service's address. */
@@ -98,6 +104,24 @@ export const SpeechKind = voicePlugin.thing("speech", {
 	},
 	seed: { name: "Speech service", input: {} },
 });
+
+/** The speech service's id. */
+export type SpeechId = IdOf<typeof SpeechKind>;
+
+/** The speech service's id as a schema. */
+export const SpeechId = str<SpeechId>({ min: 1, max: 100 });
+
+/**
+ * The switches of the agents' tools over the speech service, in the order Settings shows them: each the last part of its
+ * tool's name (`badlogic__voice__speech__read`).
+ */
+export const SPEECH_SWITCHES = ["read", "configure", "drop"] as const;
+
+/**
+ * The speech service tools: which of the tools over the speech service a place's agents have, a switch per tool, one set
+ * in Pi with every tool on. What they may do with the service stays the service's: its Read and Manage.
+ */
+export const SpeechToolsKind = voicePlugin.thing("tools", toolSwitches(SPEECH_SWITCHES, "Speech service tools"));
 
 /** The address a speech service starts with: none until its admin sets one. */
 export const NO_URL = "";

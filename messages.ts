@@ -1,5 +1,5 @@
 // The plugin's texts people read (English and German): the speech service's kind, its ticks and Settings, the
-// composer's button and its states, the Voice section of the person's settings.
+// composer's button and its states, the Voice section of the person's settings, the speech service tools' switches.
 
 import { voicePlugin } from "./plugin.ts";
 
@@ -53,6 +53,14 @@ export const messages = voicePlugin.messages({
 		times: (value: string) => `${value}×`,
 		tapToHear: "Tap a voice to hear it.",
 		howTo: "Turn voice mode on with the microphone beside Send in a session. Speak; each pause sends what you said. Talk over an answer to stop it, or say “stop” to stop the agent.",
+		// The speech service tools' Settings (`switchesPage`).
+		toolsTitle: "Speech service tools",
+		toolsNote: "Agents help set up the speech service. Talking to agents by voice doesn't need this.",
+		toolsHidden: "Disabled here: agents here and below can't set up the speech service. Voice mode still works.",
+		toolRead: "Read its address and whether its token is set",
+		toolConfigure: "Set its address",
+		toolDrop: "Set its token from a shell",
+		toolAdmin: "Only agents that are Admin of Global.",
 	},
 	de: {
 		speech: "Sprachdienst",
@@ -103,5 +111,13 @@ export const messages = voicePlugin.messages({
 		times: (value: string) => `${value}×`,
 		tapToHear: "Tippe auf eine Stimme, um sie zu hören.",
 		howTo: "Schalte den Sprachmodus mit dem Mikrofon neben Senden in einer Session ein. Sprich; jede Pause sendet das Gesagte. Sprich in eine Antwort hinein, um sie zu stoppen, oder sag „Stopp“, um den Agenten anzuhalten.",
+		toolsTitle: "Sprachdienst-Werkzeuge",
+		toolsNote: "Agenten helfen, den Sprachdienst einzurichten. Zum Sprechen mit Agenten braucht es das nicht.",
+		toolsHidden:
+			"Hier deaktiviert: Agenten hier und darunter können den Sprachdienst nicht einrichten. Der Sprachmodus geht weiter.",
+		toolRead: "Seine Adresse lesen und ob sein Token gesetzt ist",
+		toolConfigure: "Seine Adresse setzen",
+		toolDrop: "Sein Token aus einer Shell setzen",
+		toolAdmin: "Nur Agenten, die in Global Admin sind.",
 	},
 });

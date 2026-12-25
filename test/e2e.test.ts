@@ -13,11 +13,8 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
@@ -46,24 +43,10 @@ import {
 import { LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechKind, VoiceService } from "../contract.ts";
 import { VoiceStore } from "../store.ts";
 import { FAKE_WAV, type FakeSpeech, fakeSpeech } from "./fake-speech.ts";
+import { pluginCopy } from "./plugin-copy.ts";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const TOKEN = "fake-token-123";
 const CONVERSATION = "1" as ConversationKey;
-
-/**
- * The plugin's files in a folder of their own, without its `node_modules` (Pi Roam's own plugins lie there: a plugin
- * never holds another). Under the home's cache, not `/tmp`, whose many entries slow every build under it.
- */
-async function pluginCopy(): Promise<string> {
-	const parent = join(homedir(), ".cache", "badlogic-voice-test");
-	await mkdir(parent, { recursive: true });
-	const copy = await mkdtemp(join(parent, "plugin-"));
-	for (const name of await readdir(ROOT))
-		if ((/\.(ts|tsx|css|json|md)$/.test(name) && name !== "package-lock.json") || name === "voice")
-			await cp(join(ROOT, name), join(copy, name), { recursive: true });
-	return copy;
-}
 
 let copy: string | undefined;
 

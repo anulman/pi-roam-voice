@@ -27,7 +27,7 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 
 ## Install
 
-Pi Roam isn't on npm yet. Into a running Pi: **Add plugin** on the Plugins page with this repository's address
+Needs Pi Roam 1.13 or newer. Into a running Pi: **Add plugin** on the Plugins page with this repository's address
 (`https://github.com/badlogic/pi-roam-voice`), or from a terminal on the Pi's machine:
 
 ```sh
@@ -97,6 +97,11 @@ sed -n 's/^VOICE_TOKEN=//p' .env | curl -fsS --data-binary @- "https://<your pi>
 Agents also get `badlogic__voice__speech__read` (the address, whether the token is set) and `__configure` (the
 address, Admin of Global).
 
+The agents have these three tools from a set, **Speech service tools** (`badlogic.voice.tools`): one at Global with every
+tool on. Settings → Things → Agent tools → Speech service tools switches single ones off for a place and everything below
+it (Override here), or takes them out (Disable here). A closed place (Inherit things off) has none until somebody lets the
+set in or makes one there. Voice mode doesn't depend on it.
+
 ## Turning it on
 
 Open a session, tap the microphone beside Send, and allow the microphone. Pick your voice in Your settings → Voice.
@@ -132,12 +137,12 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 
 | File | What |
 | --- | --- |
-| `contract.ts` | the Speech service kind, `VoiceService`, `VoiceMode`, the preferences, the routes |
+| `contract.ts` | the Speech service kind, the speech service tools, `VoiceService`, `VoiceMode`, the preferences, the routes |
 | `store.ts` | the speech service's address and token handle |
 | `speech.ts` | the kind's server, the service's voices, the token drop, `VoiceService` |
 | `bridge.ts` | the voice room's socket, bridged to the service's `/room` |
 | `routes.ts` | a voice's sample, the voice log, the token drop's address |
-| `worker.ts` | `VoiceMode` on the session's worker and the `voice` prompt section |
+| `worker.ts` | `VoiceMode` on the session's worker, the `voice` prompt section and the agents' tools |
 | `web.tsx` | the page's registrations |
 | `voice-button.tsx` | the composer's microphone and orb, and an error under the composer |
 | `voice-settings.tsx` | the Voice section of the person's settings |
