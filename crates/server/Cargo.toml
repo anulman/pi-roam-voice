@@ -11,7 +11,6 @@ axum = { version = "0.8", features = ["ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 serde_json = "1"
 sha2 = "0.10"
-sherpa-onnx = "=2.0.4" # the voice activity detector
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-std", "io-util"] }
 ureq = "3"
 

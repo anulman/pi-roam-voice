@@ -5,7 +5,7 @@ use crate::api::{parse_speed, refuse, resolve, resolve_language, valid_id, voice
 use crate::listen::{asked_silence, parse_silence, rounded, samples, Finals};
 use crate::segmenter::{Event, Segmenter, RATE};
 use crate::socket::{self, Bounds, Out};
-use crate::speech::{Say, Speech};
+use crate::speech::{Say, Speech, NOT_READY};
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -367,6 +367,9 @@ pub async fn handle(State(app): State<Arc<App>>, Query(query): Query<HashMap<Str
         Ok(silence) => silence,
         Err(refusal) => return refusal,
     };
+    if !app.speech.models.ready() {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_ready", NOT_READY);
+    }
     let hub = app.hub.clone();
     if let Err((code, message)) = hub.fits(&hub.rooms.lock().unwrap(), room_id) {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, code, message);
@@ -553,21 +556,12 @@ impl Session {
             }
             self.connection.publishing.store(true, Ordering::SeqCst);
         }
-        match self.speech.segmenter(self.silence) {
-            Ok(segmenter) => {
-                let now = Instant::now();
-                self.mic = Some(Mic {
-                    segmenter, last: now, bucket: MIC_BURST, filled: now, excess: 0.0, noticed: None,
-                    busy: Arc::default(), interim: 0, utterance: Arc::default(),
-                });
-                true
-            }
-            Err(error) => {
-                self.connection.publishing.store(false, Ordering::SeqCst);
-                self.connection.out.shut(1013, &format!("{error:#}"));
-                false
-            }
-        }
+        let now = Instant::now();
+        self.mic = Some(Mic {
+            segmenter: self.speech.segmenter(self.silence), last: now, bucket: MIC_BURST, filled: now, excess: 0.0, noticed: None,
+            busy: Arc::default(), interim: 0, utterance: Arc::default(),
+        });
+        true
     }
 
     /// Real time plus a burst. `false` (and the excess counted) for a frame over the rate.

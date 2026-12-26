@@ -1,31 +1,27 @@
-//! Speech segmentation: Silero VAD (sherpa-onnx) plus a pre-roll, so quiet first words survive.
+//! Speech segmentation: the voice activity detector plus a pre-roll, so quiet first words survive.
 //!
-//! sherpa starts a segment 2 windows + min speech before the window in which it detects speech and drops older audio, so
-//! a first word too quiet or short to trigger it is lost. The segmenter keeps recent audio and starts the utterance
-//! `preroll` before the detection, never reaching back into the previous utterance.
+//! The detector starts an utterance 2 windows + min speech before the window in which it is sure of speech, so a first
+//! word too quiet or short to make it sure is lost. The segmenter keeps recent audio and starts the utterance `preroll`
+//! before that window, never reaching back into the previous utterance.
 //!
 //! If a client stops sending mid-utterance, the server calls `flush` once `stalled`, so the utterance still ends on time.
 //!
 //! **Looking ahead.** An utterance ends a whole pause (0.8 s) after the last word, and what it holds is known long
-//! before: sherpa cuts it at a point fixed by where the silence began. A second detector with a pause of `PROBE`
-//! windows finds that point early, and `Event::Pause` carries the utterance as it will be if nobody speaks on. The
-//! server decodes it at once and uses the text only if the utterance's samples turn out equal.
+//! before: the detector cuts it at a point fixed by where the silence began. After `PAUSE` windows of silence,
+//! `Event::Pause` carries the utterance as it will be if nobody speaks on. The server decodes it at once and uses the
+//! text only if the utterance's samples turn out equal.
 //!
-//! The end-of-speech pause changes per connection with `set_silence`: sherpa's detector can't be reconfigured, so a new
-//! one is made at the next point outside an utterance; sample indices go on through `base`.
+//! The end-of-speech pause changes per connection with `set_silence`, at the next point outside an utterance, with a new
+//! detector; sample indices go on through `base`. (As the Python service did, whose utterances these are to the sample.)
 
-use anyhow::{Context, Result};
-use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
-use std::path::Path;
+use crate::vad::{samples, Detector, WINDOW};
 
-pub const RATE: usize = 16_000;
-const WINDOW: usize = 512;
+pub use crate::vad::RATE;
 pub const MIN_SILENCE: f32 = 0.3;
 pub const MAX_SILENCE: f32 = 2.0;
 const STALL_MARGIN: f32 = 0.3;
-/// The probe's pause in windows (0.192 s, below `MIN_SILENCE`), and its min speech: it is ready again after a word.
-const PROBE: usize = 6;
-const PROBE_SPEECH: f32 = 0.01;
+/// Windows of silence before `Event::Pause`: 0.192 s, below `MIN_SILENCE`.
+const PAUSE: usize = 6;
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -39,38 +35,21 @@ pub enum Event {
 
 #[derive(Clone)]
 pub struct Settings {
-    pub model: String,
     pub threshold: f32,
     pub silence: f32,
     pub min_speech: f32,
     pub preroll_ms: f32,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { threshold: 0.5, silence: 0.8, min_speech: 0.15, preroll_ms: 750.0 }
+    }
+}
+
 impl Settings {
-    pub fn new(model: &Path) -> Self {
-        Settings { model: model.to_string_lossy().into_owned(), threshold: 0.5, silence: 0.8, min_speech: 0.15, preroll_ms: 750.0 }
-    }
-
-    fn detector(&self, silence: f32, min_speech: f32) -> Result<VoiceActivityDetector> {
-        let config = VadModelConfig {
-            silero_vad: SileroVadModelConfig {
-                model: Some(self.model.clone()),
-                threshold: self.threshold,
-                min_silence_duration: silence,
-                min_speech_duration: min_speech,
-                window_size: WINDOW as i32,
-                max_speech_duration: 30.0,
-            },
-            sample_rate: RATE as i32,
-            num_threads: 1,
-            ..Default::default()
-        };
-        VoiceActivityDetector::create(&config, 60.0).context("the voice activity detector did not load")
-    }
-
-    /// Samples of `seconds`, rounded as sherpa does.
-    fn samples(seconds: f32) -> usize {
-        (RATE as f32 * seconds) as usize
+    fn detector(&self) -> Detector {
+        Detector::new(self.threshold, self.silence, self.min_speech)
     }
 }
 
@@ -93,19 +72,20 @@ struct Current {
 pub struct Segmenter {
     settings: Settings,
     preroll: usize,
-    vad: VoiceActivityDetector,
-    probe: VoiceActivityDetector,
-    /// History kept: the pre-roll and sherpa's own look-back.
+    vad: Detector,
+    /// `Pause` was said, and nobody has spoken since.
+    paused: bool,
+    /// History kept: the pre-roll and the detector's own look-back.
     keep: usize,
     next_silence: Option<f32>,
     /// Utterances started so far, never reset: tells a stale interim from a current one.
     pub utterances: u64,
-    /// Index of the detectors' sample 0.
+    /// Index of the detector's sample 0.
     base: usize,
     pending: Vec<f32>,
     history: Vec<f32>,
     history_start: usize,
-    /// Samples given to the detectors since the last reset.
+    /// Samples given to the detector since the last reset.
     fed: usize,
     pub speaking: bool,
     snapshot: Option<Snapshot>,
@@ -116,11 +96,11 @@ pub struct Segmenter {
 }
 
 impl Segmenter {
-    pub fn new(settings: Settings) -> Result<Self> {
+    pub fn new(settings: Settings) -> Self {
         let preroll = (RATE as f32 * settings.preroll_ms.max(0.0) / 1000.0) as usize;
-        Ok(Segmenter {
-            vad: settings.detector(settings.silence, settings.min_speech)?,
-            probe: settings.detector((PROBE * WINDOW) as f32 / RATE as f32, PROBE_SPEECH)?,
+        Segmenter {
+            vad: settings.detector(),
+            paused: false,
             keep: preroll + RATE,
             preroll,
             settings,
@@ -136,7 +116,7 @@ impl Segmenter {
             previous_end: 0,
             current: None,
             since_start: 0,
-        })
+        }
     }
 
     pub fn silence(&self) -> f32 {
@@ -155,7 +135,7 @@ impl Segmenter {
 
     pub fn reset(&mut self) {
         self.vad.reset();
-        self.probe.reset();
+        self.paused = false;
         self.base = 0;
         self.pending.clear();
         self.history.clear();
@@ -209,12 +189,7 @@ impl Segmenter {
         if !self.speaking {
             self.apply_silence();
         }
-        let probing = self.probe.detected();
-        self.vad.accept_waveform(window);
-        self.probe.accept_waveform(window);
-        while !self.probe.is_empty() {
-            self.probe.pop();
-        }
+        let ended = self.vad.accept(window);
         self.fed += WINDOW;
         self.history.extend_from_slice(window);
         if self.history.len() > self.keep {
@@ -226,65 +201,65 @@ impl Segmenter {
             current.audio.extend_from_slice(window);
             self.since_start += WINDOW;
         }
-        if self.vad.detected() && !self.speaking {
-            self.start();
+        if let (Some(start), false) = (self.vad.speaking(), self.speaking) {
+            self.start(self.base + start);
             events.push(Event::Start);
         }
-        while let Some(segment) = self.vad.front() {
-            let start = self.base + segment.start() as usize;
-            let audio = segment.samples().to_vec();
-            self.vad.pop();
+        if let Some((start, audio)) = ended {
+            let start = self.base + start;
             self.speaking = false;
+            self.paused = false;
             self.current = None;
             let end = start + audio.len();
             events.push(Event::End(self.extend(start, audio)));
             self.previous_end = end;
         }
-        match (self.speaking, probing, self.probe.detected()) {
-            (true, true, false) => events.extend(self.ahead().map(Event::Pause)),
-            (true, false, true) => events.push(Event::Resume),
+        match self.vad.pause() {
+            Some((silent, end)) if silent >= PAUSE * WINDOW && !self.paused => {
+                self.paused = true;
+                events.extend(self.ahead(self.base + end).map(Event::Pause));
+            }
+            None if self.paused => {
+                self.paused = false;
+                events.push(Event::Resume);
+            }
             _ => {}
         }
     }
 
     fn apply_silence(&mut self) {
-        let Some(silence) = self.next_silence.take() else { return };
-        // As the first detector was made from the same settings, this one is too; should it fail, the old one stays.
-        if let Ok(vad) = self.settings.detector(silence, self.settings.min_speech) {
+        if let Some(silence) = self.next_silence.take() {
             self.settings.silence = silence;
-            self.vad = vad;
-            self.probe.reset();
+            self.vad = self.settings.detector();
             self.base = self.fed;
         }
     }
 
-    fn start(&mut self) {
+    /// Speech was detected; the detector has the utterance start at `start`.
+    fn start(&mut self, start: usize) {
         self.speaking = true;
         self.utterances += 1;
         self.since_start = 0;
-        let own = 2 * WINDOW + Settings::samples(self.settings.min_speech); // sherpa's look-back
         let floor = self.history_start.max(self.previous_end);
-        let begin = self.fed.saturating_sub(self.preroll + own).max(floor);
-        // Where sherpa starts, and where `extend` will move it.
-        let sherpa = self.fed.saturating_sub(own).max(self.previous_end).max(self.base);
-        let cut = if self.preroll == 0 { sherpa } else { self.fed.saturating_sub(self.preroll).max(floor).min(sherpa) };
+        // For the interims: earlier than the finished utterance by as much as the detector looks back.
+        let look_back = 2 * WINDOW + samples(self.settings.min_speech);
+        let begin = self.fed.saturating_sub(self.preroll + look_back).max(floor);
+        // Where `extend` will have it start.
+        let cut = if self.preroll == 0 { start } else { self.fed.saturating_sub(self.preroll).max(floor).min(start) };
         self.current = Some(Current { begin, audio: self.history[begin - self.history_start..].to_vec(), cut });
         self.snapshot = Some(Snapshot { detected: self.fed, start: self.history_start, audio: self.history.clone() });
     }
 
-    /// The utterance if the silence that just reached the probe's pause goes on to the end-of-speech pause.
-    fn ahead(&self) -> Option<Vec<f32>> {
+    /// The utterance if it ends at `end`.
+    fn ahead(&self, end: usize) -> Option<Vec<f32>> {
         let current = self.current.as_ref()?;
-        let pause = Settings::samples(self.settings.silence);
-        // sherpa ends it at the first window that completes the pause, and cuts exactly the pause off.
-        let end = (self.fed - PROBE * WINDOW + pause.div_ceil(WINDOW) * WINDOW).checked_sub(pause)?;
         current.audio.get(current.cut.checked_sub(current.begin)?..end.checked_sub(current.begin)?).map(<[f32]>::to_vec)
     }
 
     fn extend(&mut self, start: usize, audio: Vec<f32>) -> Vec<f32> {
         let Some(snapshot) = self.snapshot.take() else { return audio };
         if self.preroll == 0 || start < snapshot.start || start > snapshot.start + snapshot.audio.len() {
-            return audio; // no pre-roll, or a continuation after sherpa split a long utterance
+            return audio; // no pre-roll, or a continuation after a long utterance was split
         }
         let begin = snapshot.detected.saturating_sub(self.preroll).max(snapshot.start).max(self.previous_end);
         if begin >= start {

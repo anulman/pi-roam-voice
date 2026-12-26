@@ -67,7 +67,7 @@ pub struct ModelFile {
     pub sha256: &'static str,
 }
 
-/// Every file `load_tts` and `load_stt` read (the VAD's model is the server's own).
+/// Every file `load_tts` and `load_stt` read.
 pub const MODELS: &[ModelFile] = sherpa::MODELS;
 
 /// Voice id and display name, the default first. Clients see `supertonic-<id>`.

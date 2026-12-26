@@ -4,7 +4,7 @@
 use crate::api::{number, refuse, App};
 use crate::segmenter::{Event, Segmenter, MAX_SILENCE, MIN_SILENCE, RATE};
 use crate::socket::{self, Bounds, Out};
-use crate::speech::{Decoder, Speech};
+use crate::speech::{Decoder, Speech, NOT_READY};
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -77,10 +77,10 @@ pub async fn handle(State(app): State<Arc<App>>, Query(query): Query<HashMap<Str
         Ok(silence) => silence,
         Err(refusal) => return refusal,
     };
-    let mut segmenter = match app.speech.segmenter(silence) {
-        Ok(segmenter) => segmenter,
-        Err(error) => return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_ready", &format!("{error:#}")),
-    };
+    if !app.speech.models.ready() {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "not_ready", NOT_READY);
+    }
+    let mut segmenter = app.speech.segmenter(silence);
     upgrade.max_message_size(1 << 20).on_upgrade(move |socket| async move {
         let _user = app.speech.connect();
         let out = Out::new(Bounds::NONE);
