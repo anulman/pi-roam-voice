@@ -6,5 +6,8 @@ description = "Text to speech (Supertonic 3) and speech to text (Parakeet TDT 0.
 
 [dependencies]
 anyhow = "1"
+libc = "0.2"
+memmap2 = "0.9"
+num_cpus = "1"
 serde_json = "1"
-sherpa-onnx = "=2.0.4"
+unicode-normalization = "0.1"
