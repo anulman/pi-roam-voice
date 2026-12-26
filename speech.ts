@@ -19,13 +19,15 @@ import {
 	str,
 	type ThingId,
 	union,
+	until,
 } from "@earendil-works/pi-roam/v1";
 import { callerKey, SessionAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { ROOM_PATH, SpeechKind, TOKEN_PATH, VoiceService, Voices } from "./contract.ts";
+import { OwnSpeech, ownAddress } from "./own-speech.ts";
 import { voicePlugin } from "./plugin.ts";
-import { type SpeechRow, VoiceStore } from "./store.ts";
+import { VoiceStore } from "./store.ts";
 
 /** How long a token drop's address takes a token. */
 const DROP_MS = 5 * 60_000;
@@ -63,15 +65,27 @@ export function takeDrop(nonce: string): string | undefined {
 	return found?.speech;
 }
 
-/** The speech service with an address and a token (the first: there is one), none while either is missing. */
-export async function currentSpeech(ctx: Ctx): Promise<SpeechRow | undefined> {
+/** The speech service in use: its address, and its token's handle in Secrets, or the token of the one run here. */
+export type SpeechAddress = { readonly speech: string; readonly url: string } & (
+	| { readonly token: string }
+	| { readonly ownToken: string }
+);
+
+/** The speech service in use (the first: there is one), none while it has no address or token, or isn't ready here. */
+export async function currentSpeech(ctx: Ctx): Promise<SpeechAddress | undefined> {
 	const store = await ctx.get(VoiceStore, {});
+	const own = (await store.own.all.page({}, 10, ctx)).items.find((row) => row.on);
+	if (own !== undefined) {
+		const address = ownAddress();
+		return address && { speech: own.speech, url: address.url, ownToken: address.token };
+	}
 	const rows = (await store.speeches.all.page({}, 10, ctx)).items;
 	return rows.find((row) => row.url !== "" && row.token !== "");
 }
 
 /** Runs `use` with the speech service's token, cleared after. */
-export async function withToken<T>(speech: SpeechRow, ctx: Ctx, use: (token: string) => Promise<T>): Promise<T> {
+export async function withToken<T>(speech: SpeechAddress, ctx: Ctx, use: (token: string) => Promise<T>): Promise<T> {
+	if ("ownToken" in speech) return use(speech.ownToken);
 	const secrets = await ctx.get(Secrets, {});
 	return withSecret(
 		secrets,
@@ -101,7 +115,7 @@ export async function storeToken(speech: string, token: string, ctx: Ctx): Promi
 }
 
 /** The service's voices (`GET /voices`); throws with why when it doesn't answer or answers something else. */
-export async function fetchVoices(speech: SpeechRow, ctx: Ctx): Promise<Voices> {
+export async function fetchVoices(speech: SpeechAddress, ctx: Ctx): Promise<Voices> {
 	const reply = await withToken(speech, ctx, (token) =>
 		fetch(`${speech.url}/voices`, {
 			headers: { Authorization: `Bearer ${token}` },
@@ -205,8 +219,14 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			await running;
 			return null;
 		};
+		// The one run here comes and goes: asked again at each change.
+		const own = self.get(OwnSpeech, {});
 		self.onLive(async (ctx) => {
-			await refresh(ctx);
+			for (;;) {
+				const { phase } = own.progress.value;
+				await refresh(ctx);
+				await until(own.progress, (now) => now.phase !== phase, ctx);
+			}
 		});
 		return {
 			configured: self.derive([configured], ([value]) => value),
@@ -249,10 +269,20 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 		implement: ({ thing, self }) => {
 			const store = self.get(VoiceStore, {});
 			const state = self.get(ServiceState, {});
+			const own = self.get(OwnSpeech, {});
 			const row = self.liveQuery(store.speeches.one, { speech: thing }, { first: 1 });
+			const ownRow = self.liveQuery(store.own.one, { speech: thing }, { first: 1 });
 			return {
 				url: () => self.derive([row], ([{ rows }]) => rows[0]?.url ?? ""),
 				tokenSet: () => self.derive([row], ([{ rows }]) => (rows[0]?.token ?? "") !== ""),
+				own: () => self.derive([ownRow], ([{ rows }]) => rows[0]?.on ?? false),
+				ownProgress: () => self.derive([own.progress], ([value]) => value),
+				setOwn: async ({ own: on }, ctx) => {
+					await store.setOwn({ speech: thing, on }, ctx);
+					if (on) await own.tryAgain(ctx);
+					await state.refresh(ctx);
+					return null;
+				},
 				setUrl: async ({ url }, ctx) => {
 					await store.setSpeech({ speech: thing, url: normalizeUrl(url), token: null }, ctx);
 					await state.refresh(ctx);
@@ -271,6 +301,8 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
+		// Version 1's holders bind: version 2 only added members.
+		accepts: { 1: {} },
 		making: async ({ thing }, ctx) => {
 			await (await ctx.get(VoiceStore, {})).setSpeech({ speech: thing, url: null, token: null }, ctx);
 		},

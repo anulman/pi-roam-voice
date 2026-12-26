@@ -66,6 +66,13 @@ describe("the service's voices", () => {
 			speed: 1.2,
 			language: "de",
 		});
+		// An engine the service no longer has (a voice chosen when it had Kokoro): the service's default.
+		assert.deepEqual(resolved(voices, { engine: "kokoro", voice: "kokoro-af_heart", speed: 1, language: "en" }), {
+			engine: "supertonic",
+			voice: "supertonic-F1",
+			speed: 1,
+			language: "en",
+		});
 		// A voice the service no longer has: its engine's first; an English-only engine: no language.
 		assert.deepEqual(resolved(voices, { engine: "pocket", voice: "pocket-gone", speed: 1, language: "de" }), {
 			engine: "pocket",

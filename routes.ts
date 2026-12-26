@@ -11,8 +11,7 @@ import { type Ctx, checkValue, contribute, type FacetHost, type PiRoamPrincipal 
 import { Http, type HttpRequest, type HttpResponse } from "@earendil-works/pi-roam/v1/server";
 import { Language, LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechToken, TOKEN_PATH, VoiceChoice } from "./contract.ts";
 import { voicePlugin } from "./plugin.ts";
-import { currentSpeech, ServiceState, storeToken, takeDrop, withToken } from "./speech.ts";
-import type { SpeechRow } from "./store.ts";
+import { currentSpeech, ServiceState, type SpeechAddress, storeToken, takeDrop, withToken } from "./speech.ts";
 
 /** How many samples are kept (a few voices tried in a row play again at once). */
 const KEPT_SAMPLES = 24;
@@ -77,7 +76,7 @@ async function sample(request: HttpRequest, ctx: Ctx, kept: Map<string, Uint8Arr
 
 /** The service's `POST /speak` of `text`: the WAV's bytes, none when it refuses. */
 export async function synthesize(
-	speech: SpeechRow,
+	speech: Pick<SpeechAddress, "url">,
 	token: string,
 	choice: { readonly engine: string; readonly voice: string; readonly speed: number },
 	language: string,

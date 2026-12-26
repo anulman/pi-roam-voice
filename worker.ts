@@ -12,6 +12,7 @@ import {
 	defineFacet,
 	EpochMs,
 	obj,
+	opt,
 	type PiRoamPrincipal,
 	str,
 	Workspace,
@@ -25,7 +26,15 @@ import {
 	switchedTools,
 	switchesTools,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { SPEECH_SWITCHES, SpeechId, SpeechKind, SpeechToolsKind, SpeechUrl, VoiceMode } from "./contract.ts";
+import {
+	OwnProgress,
+	SPEECH_SWITCHES,
+	SpeechId,
+	SpeechKind,
+	SpeechToolsKind,
+	SpeechUrl,
+	VoiceMode,
+} from "./contract.ts";
 import { voicePlugin } from "./plugin.ts";
 
 /** What the section asks of the agent while voice mode is on (English: prompts are never translated). */
@@ -94,19 +103,30 @@ export const SPEECH = {
 	description: "The speech service voice mode uses: its address, and its token set from a shell.",
 };
 
-/** badlogic__voice__speech__read: the address and whether a token is set. */
+/** badlogic__voice__speech__read: where it runs, the address and whether a token is set. */
 function readTool() {
 	return defineTool({
 		name: agentTool(SpeechKind.name, "read"),
-		description: `Reads the speech service voice mode uses (${SPEECH_FROM}): its address and whether its token is set. Answers \`{ url, tokenSet }\`.`,
+		description: `Reads the speech service voice mode uses (${SPEECH_FROM}): whether it runs on the Pi's machine (\`own\`; \`progress\`: what it is doing), else its address and whether its token is set. Answers \`{ own, progress, url, tokenSet }\`.`,
 		parameters: obj({ speech: SpeechId }),
-		structuredOutputSchema: obj({ url: str(), tokenSet: bool() }),
+		structuredOutputSchema: obj({ own: bool(), progress: OwnProgress, url: str(), tokenSet: bool() }),
 		execute: async ({ speech }, _api, context) =>
 			answered(
 				await chord(async (ctx) => {
 					const ref = await getThingWith(SpeechKind, speech, "read", ctx);
-					const watched = [await ref.url.watch(ctx), await ref.tokenSet.watch(ctx)] as const;
-					const answer = { url: watched[0].value, tokenSet: watched[1].value };
+					const watched = [
+						await ref.own.watch(ctx),
+						await ref.ownProgress.watch(ctx),
+						await ref.url.watch(ctx),
+						await ref.tokenSet.watch(ctx),
+					] as const;
+					const [own, progress, url, tokenSet] = watched;
+					const answer = {
+						own: own.value,
+						progress: progress.value,
+						url: url.value,
+						tokenSet: tokenSet.value,
+					};
 					await Promise.all(watched.map((one) => one.stop()));
 					return answer;
 				}, context),
@@ -114,17 +134,19 @@ function readTool() {
 	});
 }
 
-/** badlogic__voice__speech__configure: the address. */
+/** badlogic__voice__speech__configure: where it runs, and the address. */
 function configureTool() {
 	return defineTool({
 		name: agentTool(SpeechKind.name, "configure"),
-		description: `Sets the speech service's address (${SPEECH_FROM}), as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
-		parameters: obj({ speech: SpeechId, url: SpeechUrl }),
+		description: `Sets the speech service (${SPEECH_FROM}): \`own\` whether it runs on the Pi's own machine (needs no address or token; downloads about 1 GB once), \`url\` its address elsewhere, as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
+		parameters: obj({ speech: SpeechId, own: opt(bool()), url: opt(SpeechUrl) }),
 		structuredOutputSchema: obj({}),
-		execute: async ({ speech, url }, _api, context) =>
+		execute: async ({ speech, own, url }, _api, context) =>
 			answered(
 				await chord(async (ctx) => {
-					await (await getThingWith(SpeechKind, speech, "manage", ctx)).setUrl({ url }, ctx);
+					const ref = await getThingWith(SpeechKind, speech, "manage", ctx);
+					if (url !== undefined) await ref.setUrl({ url }, ctx);
+					if (own !== undefined) await ref.setOwn({ own }, ctx);
 					return {};
 				}, context),
 			),

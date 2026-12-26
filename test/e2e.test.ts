@@ -43,7 +43,7 @@ import {
 import { LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechKind, VoiceService } from "../contract.ts";
 import { VoiceStore } from "../store.ts";
 import { FAKE_WAV, type FakeSpeech, fakeSpeech } from "./fake-speech.ts";
-import { pluginCopy } from "./plugin-copy.ts";
+import { pluginCopy, withFakeServer } from "./plugin-copy.ts";
 
 const TOKEN = "fake-token-123";
 const CONVERSATION = "1" as ConversationKey;
@@ -142,6 +142,7 @@ async function room(who: Signed) {
 before(async () => {
 	fake = await fakeSpeech(TOKEN);
 	copy = await pluginCopy();
+	await withFakeServer(copy);
 	t = await testServer({ plugins: [copy] }, context);
 	const owner = await machineOwner(t, context);
 	anna = await signedIn(owner);
@@ -268,6 +269,42 @@ describe("the routes", () => {
 			body: JSON.stringify({ client: "abc", events: [{ t: Date.now(), message: "hello from the test" }] }),
 		});
 		assert.equal(logged.status, 200);
+	});
+});
+
+describe("the speech service run on this machine", () => {
+	/** The speech service as Anna, its admin, holds it. */
+	const asAdmin = <T>(fn: (ref: Awaited<ReturnType<typeof held>>, ctx: Ctx<PiRoamPrincipal>) => Promise<T>) =>
+		as(anna, async (ctx) => fn(await held(ctx), ctx));
+	const held = (ctx: Ctx<PiRoamPrincipal>) => ctx.get(SpeechKind.contract, { workspace: pi, thing: speech as never });
+
+	it("is started by its admin, serves voice mode without an address or a token, and stops for the address", async () => {
+		await asAdmin(async (ref, ctx) => {
+			const progress = await until(ref.ownProgress!, (now) => now.supported, within("its state", ctx));
+			assert.equal(progress.phase, "off", "nothing runs until somebody asks for it");
+			await ref.setOwn!({ own: true }, ctx);
+			await until(ref.ownProgress!, (now) => now.phase === "ready", within("it runs", ctx));
+			assert.equal(await until(ref.own!, (own) => own, within("own", ctx)), true);
+		});
+		await as(leo, async (ctx) => {
+			const service = await ctx.get(VoiceService, {});
+			await until(
+				service.voices,
+				(voices) => voices?.engines.length === 1 && voices.default.voice === "supertonic-F1",
+				within("its voices", ctx),
+			);
+			assert.equal(service.configured.value, true);
+			const ref = await ctx.get(SpeechKind.contract, { workspace: place, thing: speech as never });
+			assert.equal(ref.setOwn, undefined, "a Viewer changes nothing");
+		});
+		await asAdmin(async (ref, ctx) => {
+			await ref.setOwn!({ own: false }, ctx);
+			await until(ref.ownProgress!, (now) => now.phase === "off", within("it stopped", ctx));
+		});
+		await as(leo, async (ctx) => {
+			const service = await ctx.get(VoiceService, {});
+			await until(service.voices, (voices) => voices?.engines.length === 2, within("the address's voices", ctx));
+		});
 	});
 });
 

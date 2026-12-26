@@ -24,6 +24,7 @@ import {
 	nul,
 	num,
 	obj,
+	oneOf,
 	opt,
 	Server,
 	Session,
@@ -77,8 +78,21 @@ export const VoiceChoice = obj({
 });
 export type VoiceChoice = Static<typeof VoiceChoice>;
 
-/** The speech service: one in Pi, in Global; its address and whether its token is set (the token stays in Secrets). */
-export const SpeechKind = voicePlugin.thing("speech", {
+/**
+ * What the speech server that ships with the plugin is doing: `supported` where the plugin has one for this machine;
+ * `done` of `total` bytes while its models download; `problem` why it failed (it tries again by itself).
+ */
+export const OwnProgress = obj({
+	supported: bool(),
+	phase: oneOf("off", "starting", "downloading", "ready", "failed"),
+	done: num(),
+	total: num(),
+	problem: union([str(), nul()]),
+});
+export type OwnProgress = Static<typeof OwnProgress>;
+
+/** Version 1 of `SpeechKind`: an address and a token. */
+const SpeechKindV1 = voicePlugin.thing("speech", {
 	version: 1,
 	// Agents never make one: they disable it at a place only as Admin, people as Editor.
 	placeAtLeast: { people: editor, agents: admin },
@@ -104,6 +118,20 @@ export const SpeechKind = voicePlugin.thing("speech", {
 	},
 	seed: { name: "Speech service", input: {} },
 });
+
+/**
+ * The speech service: one in Pi, in Global; where it is: on this machine (`own`: the plugin's own speech server), or at
+ * an address, with whether its token is set (the token stays in Secrets).
+ */
+export const SpeechKind = SpeechKindV1.evolve((e) =>
+	e
+		.addState("own", bool())
+		.addState("ownProgress", OwnProgress)
+		/** Runs the speech service on this machine, or uses the address again. Trying it again retries what failed. */
+		.addMethod("setOwn", obj({ own: bool() }), nul())
+		.changeTick("read", { gives: ["url", "tokenSet", "own", "ownProgress"] })
+		.changeTick("manage", { gives: ["read", "setUrl", "setToken", "tokenDrop", "setOwn"] }),
+);
 
 /** The speech service's id. */
 export type SpeechId = IdOf<typeof SpeechKind>;
