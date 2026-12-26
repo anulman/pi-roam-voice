@@ -28,7 +28,7 @@ for arg in "\$@"; do
 done
 exec "$lld" -flavor darwin -syslibroot "$work/mac" -platform_version macos 11.0 14.0 "\${args[@]}"
 EOF
-printf '#!/bin/bash\nexec "%s" cc -target "$ZIG_TARGET" "$@"\n' "$zig" > "$work/mac-cc"
+printf '#!/bin/bash\nexec "%s" cc -target "$ZIG_TARGET" -fno-sanitize=undefined "$@"\n' "$zig" > "$work/mac-cc"
 chmod +x "$work/mac-link" "$work/mac-cc"
 
 build() {
