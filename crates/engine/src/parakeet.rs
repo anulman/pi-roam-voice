@@ -85,7 +85,7 @@ fn each_row(x: &mut [f32], width: usize, change: &(dyn Fn(usize, &mut [f32]) + S
 }
 
 fn apply(linear: &LinearI8, rows: usize, x: &Quantized) -> Aligned<f32> {
-    let mut y = Aligned::zeroed(rows * linear.outputs);
+    let mut y = Aligned::any(rows * linear.outputs);
     linear.apply(rows, x, &mut y, After::Store);
     y
 }
@@ -119,14 +119,14 @@ impl Reduce {
                 }
             }
         });
-        let mut x = Aligned::zeroed(r * c * CHANNELS);
+        let mut x = Aligned::any(r * c * CHANNELS);
         self.first.apply(r * c, &Quantized::new(r * c, 9, &windows), &mut x, After::Map(&relu));
         (rows, columns) = (r, c);
         let nothing = vec![0f32; CHANNELS];
         for (along, scale, bias, mix) in &self.blocks {
             let by = quantize_whole(&mut x) * scale;
             let (r, c) = (half(rows), half(columns));
-            let mut y = Aligned::zeroed(r * c * CHANNELS);
+            let mut y = Aligned::any(r * c * CHANNELS);
             each_row(&mut y, c * CHANNELS, &|row, line| {
                 for (column, out) in line.chunks_exact_mut(CHANNELS).enumerate() {
                     along.row(|k| {
@@ -137,11 +137,11 @@ impl Reduce {
                 }
             });
             (rows, columns) = (r, c);
-            x = Aligned::zeroed(r * c * CHANNELS);
+            x = Aligned::any(r * c * CHANNELS);
             mix.apply(r * c, &Quantized::new(r * c, CHANNELS, &y), &mut x, After::Map(&relu));
         }
         // Channel by channel, not column by column.
-        let mut turned = Aligned::zeroed(rows * columns * CHANNELS);
+        let mut turned = Aligned::any(rows * columns * CHANNELS);
         each_row(&mut turned, columns * CHANNELS, &|row, line| {
             for (i, y) in line.iter_mut().enumerate() { *y = x[(row * columns + i % columns) * CHANNELS + i / columns]; }
         });
@@ -204,7 +204,7 @@ impl Layer {
         for (queries, bias) in [(&mut to_keys, &self.to_keys), (&mut to_positions, &self.to_positions)] {
             each_row(queries, WIDTH, &|_, line| line.iter_mut().zip(bias).for_each(|(q, b)| *q += b));
         }
-        let mut seen = Aligned::zeroed(rows * WIDTH);
+        let mut seen = Aligned::any(rows * WIDTH);
         memory.attend_near(rows, &to_keys, 1.0 / (HEAD as f32).sqrt(), Some((&to_positions, &places)), &no_extra, &mut seen);
         self.out.apply(rows, &Quantized::new(rows, WIDTH, &seen), x, After::Onto(1.0));
     }
@@ -320,6 +320,10 @@ pub struct Parakeet { features: Features, encoder: Encoder, predictor: Predictor
 
 fn largest(x: &[f32]) -> usize { x.iter().enumerate().fold((0, f32::NEG_INFINITY), |best, (i, x)| if *x > best.1 { (i, *x) } else { best }).0 }
 
+impl Drop for Parakeet {
+    fn drop(&mut self) { crate::matrix::drop_spares(); }
+}
+
 impl Parakeet {
     pub fn load(dir: &Path) -> Result<Parakeet> {
         let _session = pool().session();
@@ -427,5 +431,57 @@ mod reference {
             println!(", all {:.0} dB", snr(&of("encoded"), &encoded));
             println!("  {}", stt.transcribe(&of("audio"), &AtomicBool::new(false)).unwrap());
         }
+    }
+}
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+    use crate::supertonic::reference::read;
+    use std::time::{Duration, Instant};
+
+    /// Times for the reference cases' audio, with a pause before each.
+    #[test]
+    #[ignore = "a measurement; needs the models and reference tensors"]
+    fn speed() {
+        let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
+        let runs: usize = std::env::var("RUNS").ok().and_then(|x| x.parse().ok()).unwrap_or(9);
+        for case in ["short", "medium", "long"] {
+            let audio = read(&format!("{case}.audio"));
+            let mut times: Vec<[f64; 4]> = (0..runs).map(|_| {
+                std::thread::sleep(Duration::from_millis(400));
+                let _session = pool().session();
+                let start = Instant::now();
+                let ms = || start.elapsed().as_secs_f64() * 1e3;
+                let features = stt.features.compute(&audio);
+                let a = ms();
+                let encoded = stt.encoder.encode(&features, &AtomicBool::new(false)).unwrap();
+                let b = ms();
+                stt.search(&encoded, &AtomicBool::new(false)).unwrap();
+                [ms(), a, b - a, ms() - b]
+            }).collect();
+            times.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let m = times[runs / 2];
+            println!("{case:7} {:5.1} ms (best {:.1}): features {:.1}, encoder {:.1}, search {:.1}", m[0], times[0][0], m[1], m[2], m[3]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod corpus {
+    use super::*;
+
+    /// Writes the text of every PI_SPEECH_CLIPS/*.f32 (16 kHz floats), a line each, to PI_SPEECH_TEXTS.
+    #[test]
+    #[ignore = "needs the models and clips"]
+    fn corpus() {
+        let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(std::env::var("PI_SPEECH_CLIPS").unwrap()).unwrap().map(|f| f.unwrap().path()).collect();
+        files.sort();
+        let texts: Vec<String> = files.iter().map(|file| {
+            let samples: Vec<f32> = std::fs::read(file).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            stt.transcribe(&samples, &AtomicBool::new(false)).unwrap()
+        }).collect();
+        std::fs::write(std::env::var("PI_SPEECH_TEXTS").unwrap(), texts.join("\n") + "\n").unwrap();
     }
 }

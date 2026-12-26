@@ -5,49 +5,75 @@
 
 use crate::pool::{pool, Out};
 use crate::simd::{dispatch, level, Level, Simd};
+use std::sync::Mutex;
 
 /// A vector aligned to cache lines. Outputs of products must be: a panel's outputs then have cache lines of their own,
 /// where neighbours on two cores would otherwise take one from each other for every row.
-pub struct Aligned<T> { ptr: *mut T, len: usize }
-unsafe impl<T: Send> Send for Aligned<T> {}
-unsafe impl<T: Sync> Sync for Aligned<T> {}
+pub struct Aligned<T: Copy> { ptr: *mut T, len: usize, spare: Option<usize> }
+unsafe impl<T: Copy + Send> Send for Aligned<T> {}
+unsafe impl<T: Copy + Sync> Sync for Aligned<T> {}
 
-impl<T: Copy> Aligned<T> {
-    fn layout(len: usize) -> std::alloc::Layout {
-        std::alloc::Layout::from_size_align(len.max(1) * std::mem::size_of::<T>(), 64).expect("a layout")
-    }
-    /// Zeroed; `T` is a number.
-    pub fn zeroed(len: usize) -> Self {
-        let ptr = unsafe { std::alloc::alloc_zeroed(Self::layout(len)) } as *mut T;
-        assert!(!ptr.is_null(), "out of memory");
-        Aligned { ptr, len }
+/// Buffers between uses, (address, bytes): fresh memory costs a page fault every 4 KB, which a sentence's many
+/// buffers would pay again and again.
+static SPARE: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+fn lines(bytes: usize) -> std::alloc::Layout { std::alloc::Layout::from_size_align(bytes.max(1), 64).expect("a layout") }
+
+/// Gives the spare buffers back to the system.
+pub fn drop_spares() {
+    for (ptr, bytes) in std::mem::take(&mut *SPARE.lock().unwrap_or_else(|p| p.into_inner())) {
+        unsafe { std::alloc::dealloc(ptr as *mut u8, lines(bytes)) }
     }
 }
+
 impl<T: Copy> Aligned<T> {
+    /// Zeroes; `T` is a number.
+    pub fn zeroed(len: usize) -> Self {
+        let ptr = unsafe { std::alloc::alloc_zeroed(lines(len * std::mem::size_of::<T>())) } as *mut T;
+        assert!(!ptr.is_null(), "out of memory");
+        Aligned { ptr, len, spare: None }
+    }
+    /// Any numbers: for what is written before it is read. Its memory is kept for the next one.
+    pub fn any(len: usize) -> Self {
+        let bytes = (len * std::mem::size_of::<T>()).max(64);
+        let mut spare = SPARE.lock().unwrap_or_else(|p| p.into_inner());
+        let fits = (0..spare.len()).filter(|i| (bytes..=8 * bytes + (1 << 16)).contains(&spare[*i].1)).min_by_key(|i| spare[*i].1);
+        if let Some(i) = fits {
+            let (ptr, bytes) = spare.swap_remove(i);
+            return Aligned { ptr: ptr as *mut T, len, spare: Some(bytes) };
+        }
+        drop(spare);
+        let bytes = bytes.next_power_of_two();
+        let ptr = unsafe { std::alloc::alloc_zeroed(lines(bytes)) } as *mut T;
+        assert!(!ptr.is_null(), "out of memory");
+        Aligned { ptr, len, spare: Some(bytes) }
+    }
     pub fn of(x: &[T]) -> Self {
-        let mut out = Self::zeroed(x.len());
+        let mut out = Self::any(x.len());
         out.copy_from_slice(x);
         out
     }
     /// At least `len` long; what it held is lost if it grows.
     pub fn grow(&mut self, len: usize) {
-        if self.len < len { *self = Self::zeroed(len); }
+        if self.len < len { *self = Self::any(len); }
     }
 }
 impl<T: Copy> Default for Aligned<T> {
-    fn default() -> Self { Self::zeroed(0) }
+    fn default() -> Self { Self::any(0) }
 }
-impl<T> Drop for Aligned<T> {
+impl<T: Copy> Drop for Aligned<T> {
     fn drop(&mut self) {
-        let layout = std::alloc::Layout::from_size_align(self.len.max(1) * std::mem::size_of::<T>(), 64).expect("a layout");
-        unsafe { std::alloc::dealloc(self.ptr.cast(), layout) }
+        match self.spare {
+            Some(bytes) => SPARE.lock().unwrap_or_else(|p| p.into_inner()).push((self.ptr as usize, bytes)),
+            None => unsafe { std::alloc::dealloc(self.ptr.cast(), lines(self.len * std::mem::size_of::<T>())) },
+        }
     }
 }
-impl<T> std::ops::Deref for Aligned<T> {
+impl<T: Copy> std::ops::Deref for Aligned<T> {
     type Target = [T];
     fn deref(&self) -> &[T] { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
 }
-impl<T> std::ops::DerefMut for Aligned<T> {
+impl<T: Copy> std::ops::DerefMut for Aligned<T> {
     fn deref_mut(&mut self) -> &mut [T] { unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) } }
 }
 
@@ -200,8 +226,9 @@ pub struct Linear {
     bias: Aligned<f32>, // padded to whole panels
 }
 
-/// Depth of the blocks a wide panel is cut into, so it stays in the first-level cache over the rows.
-const DEPTH: usize = 512;
+/// Depth of the blocks a panel is cut into, so that one (16 KB) stays in the first-level cache over the rows, also in a
+/// slow core's 32 KB.
+const DEPTH: usize = 256;
 
 impl Linear {
     /// `weight(input, output)`.
@@ -250,7 +277,7 @@ impl Linear {
 
 /// A row-major matrix of 8-bit activations with one scale and zero point, as ONNX's DynamicQuantizeLinear makes it.
 #[derive(Default)]
-pub struct Quantized { data: Aligned<u8>, stride: usize, scale: f32, zero: i32, sums: Vec<i32>, columns: usize }
+pub struct Quantized { data: Aligned<u8>, stride: usize, scale: f32, zero: i32, sums: Aligned<i32>, columns: usize }
 
 #[inline(always)]
 unsafe fn range<S: Simd>(x: *const f32, n: usize, out: *mut f32) {
@@ -322,15 +349,15 @@ impl Quantized {
         let low = ranges.iter().step_by(2).fold(0f32, |a, b| a.min(*b));
         let high = ranges.iter().skip(1).step_by(2).fold(0f32, |a, b| a.max(*b));
         let (scale, zero) = quantization(low, high);
-        let mut data = Aligned::zeroed(rows * stride + 4);
-        let mut sums = vec![0i32; rows];
+        let mut data = Aligned::any(rows * stride + 4);
+        let mut sums = Aligned::any(rows);
         let (out, sums_out) = (Out::new(&mut data), Out::new(&mut sums));
         pool().run(tasks, &|t| unsafe {
             let (row, n) = of(t);
             for r in row..row + n {
                 let line = out.slice(r * stride, stride);
                 sums_out.slice(r, 1)[0] = quantize_row(x[r * columns..].as_ptr(), columns, scale, zero, line.as_mut_ptr());
-                // Padding must count as nothing: its weights are zero.
+                line[columns..].fill(0); // the padding's weights are zero, too
             }
         });
         Quantized { data, stride, scale, zero, sums, columns }
@@ -487,6 +514,14 @@ mod speed {
             let start = Instant::now();
             for _ in 0..10000 { pool().run(threads * 2, &|_| {}); }
             println!("a section with nothing to do: {:.2} us", start.elapsed().as_secs_f64() * 100.0);
+        }
+        for (tasks, repeat) in [(128, 84), (128 * 84, 1)] {
+            let width = tile().1;
+            let (_, best) = median(|| { let _s = pool().session(); for _ in 0..repeat { pool().run(tasks, &|_| {
+                thread_local! { static MINE: (Aligned<f32>, Aligned<f32>) = (Aligned::of(&[1e-3f32; 48 * 512]), Aligned::of(&[1e-3f32; 512 * 32])); }
+                MINE.with(|(a, b)| { let mut c = [0f32; BLOCK * 32]; for _ in 0..2 { for d in (0..512).step_by(DEPTH) { unsafe { mul_panel_f32(48, DEPTH, a.as_ptr().add(d), 512, b.as_ptr().add(d * width), c.as_mut_ptr(), width, d == 0) } } } std::hint::black_box(&c); });
+            }); } });
+            println!("  private data, {repeat} sections: {:.0} GFLOPS", tasks as f64 * repeat as f64 * 2.0 * 2.0 * 48.0 * 512.0 * width as f64 / best / 1e6);
         }
         let rows = 198;
         for (count, repeat) in [(1, 84), (28, 3)] {

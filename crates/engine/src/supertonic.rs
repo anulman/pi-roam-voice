@@ -63,7 +63,7 @@ fn convnext(model: &Model, name: &str, dilation: usize) -> Result<ConvNext> {
 }
 
 fn apply(linear: &Linear, rows: usize, x: &[f32]) -> Aligned<f32> {
-    let mut y = Aligned::zeroed(rows * linear.outputs);
+    let mut y = Aligned::any(rows * linear.outputs);
     linear.apply(rows, x, &mut y, After::Store);
     y
 }
@@ -127,7 +127,7 @@ impl Layer {
         let queries = apply(&self.query, rows, x);
         let memory = Memory::new(rows, across / width, &apply(&self.key, rows, x), &apply(&self.value, rows, x));
         let near = |row: usize| row.saturating_sub(NEAR)..(row + NEAR + 1).min(rows);
-        let mut seen = Aligned::zeroed(rows * across);
+        let mut seen = Aligned::any(rows * across);
         memory.attend(rows, &queries, scale, &|head, row, scores| {
             let query = &queries[row * across + head * width..][..width];
             for at in near(row) {
@@ -142,7 +142,7 @@ impl Layer {
         }, &mut seen);
         self.out.apply(rows, &seen, x, After::Onto(1.0));
         norm_rows(&self.norms[0], x);
-        let mut wide = Aligned::zeroed(rows * self.widen.outputs);
+        let mut wide = Aligned::any(rows * self.widen.outputs);
         self.widen.apply(rows, x, &mut wide, After::Map(&|x| x.iter_mut().for_each(|x| *x = x.max(0.0))));
         self.narrow.apply(rows, &wide, x, After::Onto(1.0));
         norm_rows(&self.norms[1], x);
@@ -166,7 +166,7 @@ impl StyleAttention {
     /// x += what `memory` answers.
     fn apply(&self, rows: usize, asking: &[f32], memory: &Memory, onto: &mut [f32]) {
         let queries = apply(&self.query, rows, asking);
-        let mut seen = Aligned::zeroed(rows * self.query.outputs);
+        let mut seen = Aligned::any(rows * self.query.outputs);
         memory.attend(rows, &queries, 1.0 / 16.0, &no_bias, &no_extra, &mut seen);
         self.out.apply(rows, &seen, onto, After::Onto(1.0));
     }
@@ -311,18 +311,21 @@ impl Field {
         let x = &mut buffer[..rows * width];
         let half = frames * width;
         self.project.apply(frames, latent, &mut x[..half], After::Store);
-        x.copy_within(..half, half);
         let edges = Edges::Repeat(frames);
-        for (group, (text, style, nothing, no_style)) in self.groups.iter().zip(&shared.groups) {
-            for block in &group.first { block.apply(rows, x, edges, work); }
+        for (i, (group, (text, style, nothing, no_style))) in self.groups.iter().zip(&shared.groups).enumerate() {
+            // Until the first look at the text both halves are the same: one is enough.
+            let rows = if i == 0 { frames } else { rows };
+            for block in &group.first { block.apply(rows, &mut x[..rows * width], edges, work); }
             let now = apply(&group.time, 1, &time);
-            x.chunks_exact_mut(width).for_each(|line| add(line, &now));
-            group.second.apply(rows, x, edges, work);
+            x[..rows * width].chunks_exact_mut(width).for_each(|line| add(line, &now));
+            group.second.apply(rows, &mut x[..rows * width], edges, work);
+            if i == 0 { x.copy_within(..half, half); }
+            let rows = 2 * frames;
 
             let mut queries = apply(&group.text.query, frames, &x[..half]);
             let each = width / TEXT_HEADS;
             for (row, line) in queries.chunks_exact_mut(width).enumerate() { turn(line, TEXT_HEADS, &shared.turns[row * each..]); }
-            let mut seen = Aligned::zeroed(half);
+            let mut seen = Aligned::any(half);
             text.attend(frames, &queries, 1.0 / 16.0, &no_bias, &no_extra, &mut seen);
             let (with, without) = x.split_at_mut(half);
             group.text.out.apply(frames, &seen, with, After::Onto(1.0));
@@ -412,7 +415,7 @@ impl Vocoder {
         }
         for line in x.chunks_exact_mut(width) { for ((x, s), b) in line.iter_mut().zip(&self.scale).zip(&self.shift) { *x = *x * s + b; } }
         let before = Self::swap(past.0.last_mut().expect("the head's"), &x, width, 2);
-        let mut wide = Aligned::zeroed(rows * self.wide.outputs);
+        let mut wide = Aligned::any(rows * self.wide.outputs);
         let slope = self.slope;
         self.wide.apply(rows, &Self::windows(&before, &x, width, 3), &mut wide, After::Map(&|x| x.iter_mut().for_each(|x| *x = if *x < 0.0 { *x * slope } else { *x })));
         apply(&self.out, rows, &wide)
@@ -449,6 +452,10 @@ fn noise(seed: u64, n: usize) -> Vec<f32> {
 fn random_seed() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+impl Drop for Supertonic {
+    fn drop(&mut self) { crate::matrix::drop_spares(); }
 }
 
 impl Supertonic {
@@ -593,6 +600,32 @@ pub(crate) mod reference {
             tts.synthesize(&ids, style, 1.05, &|_| noise.clone(), &AtomicBool::new(false), &mut |chunk| said.extend_from_slice(chunk));
             println!("  whole sentence {} samples, {:.0} dB", said.len(), snr(&want[..said.len()], &said));
         }
+    }
+
+    /// Whole sentences: PI_SPEECH_CASES/cases.json lists {voice, language, speed, text}; NNN.noise and NNN.audio are what
+    /// the reference implementation started from and made.
+    #[test]
+    #[ignore = "needs the models and reference cases"]
+    fn says_the_cases() {
+        let dir = std::env::var("PI_SPEECH_CASES").unwrap();
+        let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
+        let cases: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(format!("{dir}/cases.json")).unwrap()).unwrap();
+        let floats = |file: String| -> Vec<f32> { std::fs::read(file).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect() };
+        let mut all = vec![];
+        for (i, case) in cases.iter().enumerate() {
+            let (noise, want) = (floats(format!("{dir}/{i:03}.noise")), floats(format!("{dir}/{i:03}.audio")));
+            let voice = VOICES.iter().position(|(id, _)| *id == case["voice"]).unwrap();
+            let ids = tts.ids(case["text"].as_str().unwrap(), case["language"].as_str().unwrap()).unwrap();
+            let mut said = vec![];
+            tts.synthesize(&ids, &tts.styles[voice], case["speed"].as_f64().unwrap() as f32, &|n| { assert_eq!(n, noise.len()); noise.clone() },
+                           &AtomicBool::new(false), &mut |chunk| said.extend_from_slice(chunk));
+            let length = said.len().min(want.len());
+            all.push((snr(&want[..length], &said[..length]), said.len() as i64 - want.len() as i64, case["text"].as_str().unwrap().chars().take(30).collect::<String>()));
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        println!("{} sentences: worst {:.0} dB, middle {:.0} dB; other lengths: {:?}", all.len(), all[0].0, all[all.len() / 2].0, all.iter().filter(|x| x.1 != 0).map(|x| x.1).collect::<Vec<_>>());
+        for x in &all[..5] { println!("  {:.0} dB, {} samples more: {}", x.0, x.1, x.2); }
+        assert!(all[0].0 > 50.0);
     }
 }
 

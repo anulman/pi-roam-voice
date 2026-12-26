@@ -32,29 +32,32 @@ unsafe fn erf<S: Simd>(a: S::F) -> S::F {
     S::lt(S::splat(0.927_734_4), t, far, near)
 }
 
-/// Runs `f` over a slice in vectors; the rest goes through a padded one.
-#[inline(always)]
-unsafe fn map<S: Simd>(x: *mut f32, n: usize, f: impl Fn(S::F) -> S::F) {
-    let mut i = 0;
-    while i + S::W <= n { S::store(x.add(i), f(S::load(x.add(i)))); i += S::W; }
-    if i < n {
-        let mut last = [0f32; 16];
-        std::ptr::copy_nonoverlapping(x.add(i), last.as_mut_ptr(), n - i);
-        S::store(last.as_mut_ptr(), f(S::load(last.as_ptr())));
-        std::ptr::copy_nonoverlapping(last.as_ptr(), x.add(i), n - i);
-    }
+/// Changes a slice vector by vector; the rest goes through a padded one. A macro, not a function that takes a closure:
+/// closures do not inherit the instruction set, and each vector operation in one would be a call.
+macro_rules! map {
+    ($S:ident, $x:expr, $n:expr, |$v:ident| $change:expr) => {{
+        let (x, n, mut i): (*mut f32, usize, usize) = ($x, $n, 0);
+        while i + $S::W <= n { let $v = $S::load(x.add(i)); $S::store(x.add(i), $change); i += $S::W; }
+        if i < n {
+            let mut last = [0f32; 16];
+            std::ptr::copy_nonoverlapping(x.add(i), last.as_mut_ptr(), n - i);
+            let $v = $S::load(last.as_ptr());
+            $S::store(last.as_mut_ptr(), $change);
+            std::ptr::copy_nonoverlapping(last.as_ptr(), x.add(i), n - i);
+        }
+    }};
 }
 
 #[inline(always)]
 unsafe fn gelu_v<S: Simd>(x: *mut f32, n: usize) {
-    map::<S>(x, n, |x| S::mul(S::mul(x, S::splat(0.5)), S::add(S::splat(1.0), erf::<S>(S::mul(x, S::splat(std::f32::consts::FRAC_1_SQRT_2))))))
+    map!(S, x, n, |x| S::mul(S::mul(x, S::splat(0.5)), S::add(S::splat(1.0), erf::<S>(S::mul(x, S::splat(std::f32::consts::FRAC_1_SQRT_2))))))
 }
 dispatch!(fn gelu_raw(x: *mut f32, n: usize) = gelu_v);
 pub fn gelu(x: &mut [f32]) { unsafe { gelu_raw(x.as_mut_ptr(), x.len()) } }
 
 #[inline(always)]
 unsafe fn silu_v<S: Simd>(x: *mut f32, n: usize) {
-    map::<S>(x, n, |x| S::div(x, S::add(S::splat(1.0), exp::<S>(S::sub(S::splat(0.0), x)))))
+    map!(S, x, n, |x| S::div(x, S::add(S::splat(1.0), exp::<S>(S::sub(S::splat(0.0), x)))))
 }
 dispatch!(fn silu_raw(x: *mut f32, n: usize) = silu_v);
 pub fn silu(x: &mut [f32]) { unsafe { silu_raw(x.as_mut_ptr(), x.len()) } }
@@ -84,13 +87,13 @@ unsafe fn softmax_v<S: Simd>(x: *mut f32, n: usize) {
     }
     while i < n { top = top.max(*x.add(i)); i += 1; }
     let top = S::splat(top);
-    map::<S>(x, n, |x| exp::<S>(S::sub(x, top)));
+    map!(S, x, n, |x| exp::<S>(S::sub(x, top)));
     let (mut sum, mut i) = (S::splat(0.0), 0);
     while i + S::W <= n { sum = S::add(sum, S::load(x.add(i))); i += S::W; }
     let mut total = S::sum(sum);
     while i < n { total += *x.add(i); i += 1; }
     let by = S::splat(1.0 / total);
-    map::<S>(x, n, |x| S::mul(x, by));
+    map!(S, x, n, |x| S::mul(x, by));
 }
 dispatch!(fn softmax_raw(x: *mut f32, n: usize) = softmax_v);
 pub fn softmax(x: &mut [f32]) { unsafe { softmax_raw(x.as_mut_ptr(), x.len()) } }
@@ -226,14 +229,14 @@ pub struct Packed { panels: Aligned<f32>, depth: usize, columns: usize }
 
 impl Packed {
     pub fn new(depth: usize, columns: usize) -> Packed {
-        Packed { panels: Aligned::zeroed(columns.div_ceil(tile().1) * tile().1 * depth), depth, columns }
+        Packed { panels: Aligned::any(columns.div_ceil(tile().1) * tile().1 * depth), depth, columns }
     }
     /// Sets entry (d, c).
     pub fn fill(&mut self, get: impl Fn(usize, usize) -> f32) {
         let width = tile().1;
         for (p, panel) in self.panels.chunks_exact_mut(width * self.depth.max(1)).enumerate() {
             for (d, line) in panel.chunks_exact_mut(width).enumerate() {
-                for (o, x) in line.iter_mut().enumerate().take(self.columns - p * width) { *x = get(d, p * width + o); }
+                for (o, x) in line.iter_mut().enumerate() { *x = if p * width + o < self.columns { get(d, p * width + o) } else { 0.0 }; }
             }
         }
     }

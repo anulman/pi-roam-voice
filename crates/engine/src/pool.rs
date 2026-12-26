@@ -30,59 +30,57 @@ pub struct Pool {
     shared: Arc<Shared>,
     /// One caller runs tasks at a time: two models at work take turns, parallel section by parallel section.
     turn: Mutex<()>,
-    place: Option<usize>, // the caller's processor
+    place: Option<Allowed>, // the caller's
     pub threads: usize,
 }
 
-/// Where threads go: one logical processor of each physical core, fast cores first. A second thread on a core adds
-/// nothing to code that keeps its arithmetic units busy. Empty where the system does not say; it then places them.
-fn places() -> Vec<usize> {
-    let mut cores: Vec<(std::cmp::Reverse<u64>, usize)> = Vec::new();
-    #[cfg(target_os = "linux")]
-    unsafe {
-        let mut allowed: libc::cpu_set_t = std::mem::zeroed();
-        if libc::sched_getaffinity(0, std::mem::size_of_val(&allowed), &mut allowed) != 0 {
-            return vec![];
-        }
-        let read = |cpu: usize, file: &str| std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/{file}")).ok();
-        let mut seen = std::collections::HashSet::new();
-        for cpu in (0..libc::CPU_SETSIZE as usize).filter(|cpu| libc::CPU_ISSET(*cpu, &allowed)) {
-            let Some(core) = read(cpu, "topology/core_id").zip(read(cpu, "topology/physical_package_id")) else { return vec![] };
-            if seen.insert(core) {
-                let speed = read(cpu, "cpufreq/cpuinfo_max_freq").and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-                cores.push((std::cmp::Reverse(speed), cpu));
-            }
-        }
-    }
-    cores.sort();
-    cores.into_iter().map(|(_, cpu)| cpu).collect()
-}
-
+/// The processors a thread may run on, as the system writes them.
 #[cfg(target_os = "linux")]
 type Allowed = libc::cpu_set_t;
 #[cfg(not(target_os = "linux"))]
 type Allowed = ();
 
-/// Keeps this thread on one processor; returns where it was allowed before.
-fn stay_on(_cpu: usize) -> Option<Allowed> {
+/// For each physical core, fast ones first, the processors of its kind. A thread keeps to a kind of core, so that fast
+/// cores are never left idle while two threads share a slow one, but not to a core: others may be using it. Empty where
+/// the system does not say, or all are alike; it then places the threads.
+fn places() -> Vec<Allowed> {
     #[cfg(target_os = "linux")]
     unsafe {
-        let (mut before, mut only): (Allowed, Allowed) = (std::mem::zeroed(), std::mem::zeroed());
-        let size = std::mem::size_of::<Allowed>();
+        let mut allowed: Allowed = std::mem::zeroed();
+        if libc::sched_getaffinity(0, std::mem::size_of::<Allowed>(), &mut allowed) != 0 { return vec![]; }
+        let read = |cpu: usize, file: &str| std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/{file}")).ok();
+        let speed = |cpu: usize| -> Option<u64> { read(cpu, "cpufreq/cpuinfo_max_freq")?.trim().parse().ok() };
+        let cpus: Vec<usize> = (0..libc::CPU_SETSIZE as usize).filter(|cpu| libc::CPU_ISSET(*cpu, &allowed)).collect();
+        let Some(top) = cpus.iter().filter_map(|cpu| speed(*cpu)).max() else { return vec![] };
+        // Cores of one kind differ a little in top speed; another kind is far slower.
+        let (fast, slow): (Vec<usize>, Vec<usize>) = cpus.into_iter().partition(|cpu| speed(*cpu).unwrap_or(0) * 100 > top * 85);
+        if slow.is_empty() { return vec![]; }
+        let mut out = vec![];
+        for kind in [fast, slow] {
+            let mut set: Allowed = std::mem::zeroed();
+            kind.iter().for_each(|cpu| libc::CPU_SET(*cpu, &mut set));
+            let cores: std::collections::HashSet<_> = kind.iter().map(|cpu| (read(*cpu, "topology/physical_package_id"), read(*cpu, "topology/core_id"))).collect();
+            out.extend(std::iter::repeat_n(set, cores.len()));
+        }
+        return out;
+    }
+    #[allow(unreachable_code)]
+    vec![]
+}
+
+/// Keeps this thread to these processors; returns where it was allowed before.
+fn stay_on(_there: &Allowed) -> Option<Allowed> {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let (mut before, size): (Allowed, usize) = (std::mem::zeroed(), std::mem::size_of::<Allowed>());
         if libc::sched_getaffinity(0, size, &mut before) != 0 { return None; }
-        libc::CPU_SET(_cpu, &mut only);
-        return (libc::sched_setaffinity(0, size, &only) == 0).then_some(before);
+        return (libc::sched_setaffinity(0, size, _there) == 0).then_some(before);
     }
     #[allow(unreachable_code)]
     None
 }
 
-fn allow(_before: &Allowed) {
-    #[cfg(target_os = "linux")]
-    unsafe { libc::sched_setaffinity(0, std::mem::size_of::<Allowed>(), _before); }
-}
-
-fn threads(places: &[usize]) -> usize {
+fn threads(places: &[Allowed]) -> usize {
     if let Ok(n) = std::env::var("PI_SPEECH_THREADS").unwrap_or_default().parse::<usize>() {
         return n.clamp(1, 256);
     }
@@ -144,18 +142,18 @@ impl Shared {
 }
 
 /// While one is alive the pool's threads stay awake between sections, and the thread that opened it, which works too,
-/// has a core of its own. Hold it over one computation, on one thread.
+/// keeps to the fast cores. Hold it over one computation, on one thread.
 pub struct Session<'a> { pool: &'a Pool, before: Option<Allowed>, here: std::marker::PhantomData<*const ()> }
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         self.pool.shared.sessions.fetch_sub(1, Relaxed);
-        if let Some(before) = &self.before { allow(before); }
+        if let Some(before) = &self.before { stay_on(before); }
     }
 }
 
 impl Pool {
-    fn new(threads: usize, places: &[usize]) -> Pool {
+    fn new(threads: usize, places: &[Allowed]) -> Pool {
         let shared = Arc::new(Shared {
             ticket: AtomicU64::new(0),
             done: AtomicUsize::new(0),
@@ -167,7 +165,7 @@ impl Pool {
         for index in 1..threads {
             let (shared, place) = (shared.clone(), places.get(index).copied());
             thread::Builder::new().name(format!("speech-{index}")).spawn(move || {
-                if let Some(cpu) = place { stay_on(cpu); }
+                if let Some(there) = &place { stay_on(there); }
                 shared.worker()
             }).expect("a thread");
         }
@@ -178,7 +176,7 @@ impl Pool {
         let _asleep = self.shared.asleep.lock().unwrap();
         self.shared.sessions.fetch_add(1, Relaxed);
         self.shared.wake.notify_all();
-        Session { pool: self, before: self.place.and_then(stay_on), here: std::marker::PhantomData }
+        Session { pool: self, before: self.place.as_ref().and_then(stay_on), here: std::marker::PhantomData }
     }
 
     /// Calls `task` with 0..tasks, spread over the pool's threads and this one; returns when all are done.
