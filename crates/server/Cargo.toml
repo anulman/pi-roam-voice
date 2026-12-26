@@ -1,0 +1,9 @@
+[package]
+name = "pi-speech"
+version = "0.1.0"
+edition = "2021"
+description = "Pi Roam's speech server: one executable, on this machine"
+
+[dependencies]
+speech-engine = { path = "../engine" }
+anyhow = "1"

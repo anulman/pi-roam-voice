@@ -1,0 +1,10 @@
+[package]
+name = "speech-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Text to speech (Supertonic 3) and speech to text (Parakeet TDT 0.6B v3) behind one small interface"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+sherpa-onnx = "=2.0.4"
