@@ -462,6 +462,28 @@ mod speed {
             }).collect();
             times.sort_by(|a, b| a[0].total_cmp(&b[0]));
             let m = times[runs / 2];
+            if std::env::var("PARTS").is_ok() {
+                std::thread::sleep(Duration::from_millis(400));
+                let _session = pool().session();
+                let mut at = [0f64; 6];
+                let mut timed = |i: usize, f: &mut dyn FnMut()| { let start = Instant::now(); f(); at[i] += start.elapsed().as_secs_f64() * 1e3; };
+                let features = stt.features.compute(&audio);
+                let mut x = Aligned::default();
+                timed(0, &mut || x = stt.encoder.reduce.apply(&features));
+                let rows = x.len() / WIDTH;
+                let middle = stt.encoder.positions.len() / WIDTH / 2;
+                let positions = Quantized::new(2 * rows - 1, WIDTH, &stt.encoder.positions[(middle + 1 - rows) * WIDTH..(middle + rows) * WIDTH]);
+                let mut work = Work::default();
+                work.narrow.grow(rows * WIDTH);
+                for layer in &stt.encoder.layers {
+                    timed(1, &mut || layer.first.apply(rows, &mut x, &mut work));
+                    timed(2, &mut || layer.attend(rows, &mut x, &positions));
+                    timed(3, &mut || layer.convolve(rows, &mut x, &mut work));
+                    timed(4, &mut || layer.second.apply(rows, &mut x, &mut work));
+                    timed(5, &mut || each_row(&mut x, WIDTH, &|_, line| layer.norm.row(line)));
+                }
+                println!("  reduce {:.1}, feed-forward {:.1}, attention {:.1}, convolution {:.1}, feed-forward {:.1}, norm {:.1}", at[0], at[1], at[2], at[3], at[4], at[5]);
+            }
             println!("{case:7} {:5.1} ms (best {:.1}): features {:.1}, encoder {:.1}, search {:.1}", m[0], times[0][0], m[1], m[2], m[3]);
         }
     }

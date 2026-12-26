@@ -297,17 +297,18 @@ dispatch!(fn find_range(x: *const f32, n: usize, out: *mut f32) = range);
 #[inline(always)]
 unsafe fn quantize<S: Simd>(x: *const f32, n: usize, scale: f32, zero: i32, out: *mut u8) -> i32 {
     let flip = if S::SIGNED { 128u8 } else { 0 };
-    let (by, zero_v) = (S::splat(scale), S::isplat(zero));
+    let (by, zero_v, most) = (S::splat(scale), S::splat(zero as f32), S::splat(255.0));
     let (mut i, mut sum) = (0, 0i32);
-    let mut lanes = [0i32; 16];
-    while i + S::W <= n {
-        S::istore(lanes.as_mut_ptr(), S::iadd(S::to_int(S::div(S::load(x.add(i)), by)), zero_v));
-        for (k, lane) in lanes.iter().enumerate().take(S::W) {
-            let q = (*lane).clamp(0, 255);
-            sum += q;
-            *out.add(i + k) = q as u8 ^ flip;
+    while i + 32 <= n {
+        let mut lanes = [0i32; 32];
+        for v in (0..32).step_by(S::W) {
+            let q = S::add(S::to_float(S::to_int(S::div(S::load(x.add(i + v)), by))), zero_v);
+            S::istore(lanes.as_mut_ptr().add(v), S::to_int(S::min(S::max(q, S::splat(0.0)), most)));
         }
-        i += S::W;
+        let line = &mut *out.add(i).cast::<[u8; 32]>();
+        for (y, q) in line.iter_mut().zip(&lanes) { *y = *q as u8 ^ flip; }
+        sum += lanes.iter().sum::<i32>();
+        i += 32;
     }
     while i < n {
         let q = ((*x.add(i) / scale).round_ties_even() as i32 + zero).clamp(0, 255);
@@ -325,13 +326,38 @@ fn quantization(low: f32, high: f32) -> (f32, i32) {
     (scale, (0.0 - low / scale).clamp(0.0, 255.0).round_ties_even() as i32)
 }
 
+#[inline(always)]
+unsafe fn whole<S: Simd>(x: *mut f32, n: usize, scale: f32, zero: f32) {
+    let (by, low, high) = (S::splat(scale), S::splat(-zero), S::splat(255.0 - zero));
+    let mut i = 0;
+    while i + S::W <= n {
+        S::store(x.add(i), S::min(S::max(S::to_float(S::to_int(S::div(S::load(x.add(i)), by))), low), high));
+        i += S::W;
+    }
+    while i < n { *x.add(i) = (*x.add(i) / scale).round_ties_even().clamp(-zero, 255.0 - zero); i += 1; }
+}
+dispatch!(fn make_whole(x: *mut f32, n: usize, scale: f32, zero: f32) = whole);
+
+/// The least and the greatest of these numbers and 0.
+fn ends(x: &[f32]) -> (f32, f32) {
+    const EACH: usize = 1 << 14;
+    let mut found = vec![0f32; 2 * x.len().div_ceil(EACH)];
+    let out = Out::new(&mut found);
+    pool().run(x.len().div_ceil(EACH), &|t| unsafe {
+        let part = &x[t * EACH..((t + 1) * EACH).min(x.len())];
+        find_range(part.as_ptr(), part.len(), out.at(2 * t));
+    });
+    found.chunks_exact(2).fold((0.0, 0.0), |(a, b), e| (a.min(e[0]), b.max(e[1])))
+}
+
 /// Quantises `x` in place but keeps it in floats: each value becomes its whole number less the zero point. Returns the
 /// scale. Sums of a few products of such numbers are exact.
 pub fn quantize_whole(x: &mut [f32]) -> f32 {
-    let mut ends = [0f32; 2];
-    unsafe { find_range(x.as_ptr(), x.len(), ends.as_mut_ptr()) };
-    let (scale, zero) = quantization(ends[0], ends[1]);
-    x.iter_mut().for_each(|x| *x = ((*x / scale).round_ties_even() + zero as f32).clamp(0.0, 255.0) - zero as f32);
+    const EACH: usize = 1 << 14;
+    let (low, high) = ends(x);
+    let (scale, zero) = quantization(low, high);
+    let (n, out) = (x.len(), Out::new(x));
+    pool().run(n.div_ceil(EACH), &|t| unsafe { make_whole(out.at(t * EACH), EACH.min(n - t * EACH), scale, zero as f32) });
     scale
 }
 
@@ -339,15 +365,8 @@ impl Quantized {
     pub fn new(rows: usize, columns: usize, x: &[f32]) -> Quantized {
         let (chunk, stride) = (8.min(rows.max(1)), columns.next_multiple_of(4));
         let tasks = rows.div_ceil(chunk);
-        let mut ranges = vec![0f32; 2 * tasks];
-        let out = Out::new(&mut ranges);
         let of = |t: usize| (t * chunk, chunk.min(rows - t * chunk));
-        pool().run(tasks, &|t| unsafe {
-            let (row, n) = of(t);
-            find_range(x[row * columns..].as_ptr(), n * columns, out.slice(2 * t, 2).as_mut_ptr());
-        });
-        let low = ranges.iter().step_by(2).fold(0f32, |a, b| a.min(*b));
-        let high = ranges.iter().skip(1).step_by(2).fold(0f32, |a, b| a.max(*b));
+        let (low, high) = ends(&x[..rows * columns]);
         let (scale, zero) = quantization(low, high);
         let mut data = Aligned::any(rows * stride + 4);
         let mut sums = Aligned::any(rows);
