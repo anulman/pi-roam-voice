@@ -3,6 +3,7 @@
 // compare). Needs Node 22 or newer, nothing else.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { connect } from "node:net";
 
 const [url, flag, file] = process.argv.slice(2);
 const token = process.env.VOICE_TOKEN;
@@ -278,6 +279,27 @@ const tests = {
 		assert.equal((await fresh.until("welcome")).tts.voice, "supertonic-F1");
 		await fresh.close();
 	},
+};
+/** A listener that takes nothing is closed, and the room goes on for the others. */
+tests.stalled = async () => {
+	const id = `p2-stalled-${process.pid}`;
+	const { hostname, port } = new URL(url);
+	const stuck = connect({ host: hostname, port: Number(port) });
+	const head = { ...headers, Host: "x", Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "X-Room": id, "X-Participant-Id": "stuck", "X-Participant-Role": "guest" };
+	stuck.on("error", () => {});
+	stuck.pause();
+	stuck.write(`GET /room HTTP/1.1\r\n${Object.entries(head).map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`);
+	await sleep(300);
+	const owner = room(id, "anna", "owner");
+	assert.equal((await owner.until("welcome")).members.length, 2);
+	// Until the system's own buffers are full, and the room's.
+	for (let n = 0; n < 32; n++) owner.send({ type: "speak", id: `s${n}`, text: "This sentence fills the buffers of somebody who takes nothing. ".repeat(20) });
+	assert.equal((await owner.until("member_left", undefined, 240_000)).member.id, "stuck");
+	owner.send({ type: "cancel" });
+	owner.send({ type: "speak", id: "after", text: "Still here." });
+	await owner.until("tts_done", (message) => message.id === "after" && !message.cancelled);
+	stuck.destroy();
+	await owner.close();
 };
 let failed = 0;
 for (const [name, test] of Object.entries(tests)) {

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
-use tokio::time::{interval, timeout};
+use tokio::time::{interval, sleep_until, timeout};
 
 const PING: Duration = Duration::from_secs(20);
 const PONG: Duration = Duration::from_secs(10);
@@ -216,6 +216,8 @@ pub struct In {
     out: Arc<Out>,
     done: watch::Receiver<bool>,
     sender: tokio::task::JoinHandle<()>,
+    /// Closed from here: until when the client may answer the close.
+    until: Option<Instant>,
 }
 
 /// Runs `socket` with `out` as its sender.
@@ -227,24 +229,28 @@ pub fn run(socket: WebSocket, out: Arc<Out>) -> In {
         pump.pump(sink).await;
         let _ = finished.send(true);
     });
-    In { stream, out, done, sender }
+    In { stream, out, done, sender, until: None }
 }
 
 impl In {
-    /// The next text or binary message; `None` once the socket is over.
+    /// The next text or binary message; `None` once the socket is over. May be dropped and called again at any point.
     pub async fn next(&mut self) -> Option<Message> {
         loop {
-            let mut done = self.done.clone();
+            let (mut done, until) = (self.done.clone(), self.until);
             let ended = async {
-                if done.wait_for(|done| *done).await.is_err() {
-                    pending::<()>().await;
+                match until {
+                    Some(until) => sleep_until(until.into()).await,
+                    None if done.wait_for(|done| *done).await.is_err() => pending().await,
+                    None => {}
                 }
             };
             let message = tokio::select! {
                 message = self.stream.next() => message,
                 _ = ended => {
-                    // Closed from here: the client gets a moment to answer the close.
-                    let _ = timeout(CLOSING, async { while let Some(Ok(_)) = self.stream.next().await {} }).await;
+                    if self.until.is_none() {
+                        self.until = Some(Instant::now() + CLOSING);
+                        continue;
+                    }
                     None
                 }
             };
