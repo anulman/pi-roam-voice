@@ -120,7 +120,7 @@ impl Out {
         self.wake.notify_one();
     }
 
-    /// Closes the socket with `code`, ahead of anything still queued. The first call counts.
+    /// Closes the socket with `code`. The first call counts.
     pub fn shut(&self, code: u16, reason: &str) {
         if !self.closed.swap(true, Ordering::SeqCst) {
             *self.closing.lock().unwrap() = Some((code, reason.to_string()));
@@ -191,6 +191,17 @@ impl Out {
     async fn finish(&self, mut sink: SplitSink<WebSocket, Message>) {
         let closing = self.closing.lock().unwrap().take();
         if let Some((code, reason)) = closing {
+            // What was said before the close still goes out, unless the client is too slow for it.
+            if code != 1013 && code != 1000 {
+                let rest = async {
+                    while let Some(message) = self.next() {
+                        if sink.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                let _ = timeout(CLOSING, rest).await;
+            }
             let frame = Message::Close(Some(CloseFrame { code, reason: reason.into() }));
             let _ = timeout(CLOSING, sink.send(frame)).await;
         }

@@ -170,9 +170,9 @@ const tests = {
 		record.listen = finals;
 		assert.deepEqual(finals.map((final) => words(final.text)), ["open the settings page", "then pick a voice"]);
 		// A microphone muted in the middle of an utterance: it ends all the same.
-		await talk(client, joined(quiet(0.3), await said("Okay, do it.")));
+		await talk(client, joined(quiet(0.3), await said("Please run the tests again.")));
 		await client.until("speech_start");
-		assert.match(words((await client.until("final", undefined, 5_000)).text), /ok.* do it/);
+		assert.match(words((await client.until("final", undefined, 5_000)).text), /^please run the tests again$/);
 		// Reset in the middle: the utterance is over, without a text.
 		const again = await said("Never mind, forget all of this please.");
 		await talk(client, joined(quiet(0.3), again.slice(0, again.length / 2)));
