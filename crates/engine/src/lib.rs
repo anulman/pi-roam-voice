@@ -8,7 +8,16 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-mod sherpa;
+mod features;
+mod matrix;
+mod models;
+mod nn;
+mod onnx;
+mod parakeet;
+mod pool;
+mod simd;
+mod supertonic;
+mod text;
 
 /// One sentence to say.
 pub struct Sentence<'a> {
@@ -48,12 +57,16 @@ pub const SAMPLE_RATE: u32 = 44_100;
 /// Loads the voice from `dir`, the folder `MODELS` were downloaded into. Ready for a fast first sentence on return
 /// (warmed up). Dropping the value gives all of its memory back.
 pub fn load_tts(dir: &Path) -> Result<Box<dyn Tts>> {
-    sherpa::load_tts(dir)
+    let tts = supertonic::Supertonic::load(dir)?;
+    tts.warm_up();
+    Ok(Box::new(tts))
 }
 
 /// Loads the recognizer from `dir`, as `load_tts`.
 pub fn load_stt(dir: &Path) -> Result<Box<dyn Stt>> {
-    sherpa::load_stt(dir)
+    let stt = parakeet::Parakeet::load(dir)?;
+    stt.transcribe(&vec![0.0; 16_000], &AtomicBool::new(false));
+    Ok(Box::new(stt))
 }
 
 /// A file an engine needs, downloaded once.
@@ -68,7 +81,7 @@ pub struct ModelFile {
 }
 
 /// Every file `load_tts` and `load_stt` read (the VAD's model is the server's own).
-pub const MODELS: &[ModelFile] = sherpa::MODELS;
+pub const MODELS: &[ModelFile] = models::MODELS;
 
 /// Voice id and display name, the default first. Clients see `supertonic-<id>`.
 pub const VOICES: &[(&str, &str)] = &[

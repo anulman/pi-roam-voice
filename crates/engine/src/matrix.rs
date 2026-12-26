@@ -1,0 +1,514 @@
+//! Products with a constant matrix: y = x w + b, for float weights and for 8-bit ones.
+//!
+//! The weights are stored in panels as wide as a kernel's tile, so a product reads them once, in order. Tasks are
+//! blocks of rows by a few panels; each finishes its outputs (bias, then `After`) while they are in the cache.
+
+use crate::pool::{pool, Out};
+use crate::simd::{dispatch, level, Level, Simd};
+
+/// A vector aligned to cache lines. Outputs of products must be: a panel's outputs then have cache lines of their own,
+/// where neighbours on two cores would otherwise take one from each other for every row.
+pub struct Aligned<T> { ptr: *mut T, len: usize }
+unsafe impl<T: Send> Send for Aligned<T> {}
+unsafe impl<T: Sync> Sync for Aligned<T> {}
+
+impl<T: Copy> Aligned<T> {
+    fn layout(len: usize) -> std::alloc::Layout {
+        std::alloc::Layout::from_size_align(len.max(1) * std::mem::size_of::<T>(), 64).expect("a layout")
+    }
+    /// Zeroed; `T` is a number.
+    pub fn zeroed(len: usize) -> Self {
+        let ptr = unsafe { std::alloc::alloc_zeroed(Self::layout(len)) } as *mut T;
+        assert!(!ptr.is_null(), "out of memory");
+        Aligned { ptr, len }
+    }
+}
+impl<T: Copy> Aligned<T> {
+    pub fn of(x: &[T]) -> Self {
+        let mut out = Self::zeroed(x.len());
+        out.copy_from_slice(x);
+        out
+    }
+    /// At least `len` long; what it held is lost if it grows.
+    pub fn grow(&mut self, len: usize) {
+        if self.len < len { *self = Self::zeroed(len); }
+    }
+}
+impl<T: Copy> Default for Aligned<T> {
+    fn default() -> Self { Self::zeroed(0) }
+}
+impl<T> Drop for Aligned<T> {
+    fn drop(&mut self) {
+        let layout = std::alloc::Layout::from_size_align(self.len.max(1) * std::mem::size_of::<T>(), 64).expect("a layout");
+        unsafe { std::alloc::dealloc(self.ptr.cast(), layout) }
+    }
+}
+impl<T> std::ops::Deref for Aligned<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+}
+impl<T> std::ops::DerefMut for Aligned<T> {
+    fn deref_mut(&mut self) -> &mut [T] { unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) } }
+}
+
+/// What becomes of a product's outputs, bias added.
+#[derive(Clone, Copy)]
+pub enum After<'a> {
+    Store,
+    /// Changed in place first; called with many at a time, in no order, some of them padding.
+    Map(&'a (dyn Fn(&mut [f32]) + Sync)),
+    /// Added, times this, to what is there.
+    Onto(f32),
+}
+
+#[inline(always)]
+unsafe fn put_v<S: Simd>(tile: *const f32, width: usize, rows: usize, take: usize, y: *mut f32, stride: usize, onto: f32) {
+    let by = S::splat(onto);
+    for r in 0..rows {
+        let (from, to) = (tile.add(r * width), y.add(r * stride));
+        let mut o = 0;
+        while o + S::W <= take {
+            let x = S::load(from.add(o));
+            S::store(to.add(o), if onto == 0.0 { x } else { S::fma(x, by, S::load(to.add(o))) });
+            o += S::W;
+        }
+        while o < take { *to.add(o) = *from.add(o) * if onto == 0.0 { 1.0 } else { onto } + if onto == 0.0 { 0.0 } else { *to.add(o) }; o += 1; }
+    }
+}
+dispatch!(fn put(tile: *const f32, width: usize, rows: usize, take: usize, y: *mut f32, stride: usize, onto: f32) = put_v);
+
+/// Finishes the tile of `rows` rows at `y`.
+unsafe fn finish(after: After, tile: &mut [f32], width: usize, rows: usize, take: usize, y: *mut f32, stride: usize) {
+    if let After::Map(change) = after { change(tile); }
+    put(tile.as_ptr(), width, rows, take, y, stride, if let After::Onto(by) = after { by } else { 0.0 });
+}
+
+#[inline(always)]
+unsafe fn add_bias_v<S: Simd>(tile: *mut f32, width: usize, rows: usize, bias: *const f32) {
+    for r in 0..rows {
+        let mut o = 0;
+        while o < width { let at = tile.add(r * width + o); S::store(at, S::add(S::load(at), S::load(bias.add(o)))); o += S::W; }
+    }
+}
+dispatch!(fn add_bias(tile: *mut f32, width: usize, rows: usize, bias: *const f32) = add_bias_v);
+
+/// (rows, columns) of this processor's kernel tile.
+pub fn tile() -> (usize, usize) {
+    match level() {
+        Level::Scalar => (2, 8),
+        Level::Avx512 => (12, 32),
+        _ => (6, 16),
+    }
+}
+
+#[inline(always)]
+unsafe fn tile_f32<S: Simd, const R: usize, const V: usize>(depth: usize, a: *const f32, stride: usize, b: *const f32,
+                                                             c: *mut f32, c_stride: usize, first: bool) {
+    let mut acc = [[S::splat(0.0); V]; R];
+    if !first {
+        for (r, row) in acc.iter_mut().enumerate() {
+            for (v, x) in row.iter_mut().enumerate() { *x = S::load(c.add(r * c_stride + v * S::W)); }
+        }
+    }
+    let (mut a, mut b) = (a, b);
+    for _ in 0..depth {
+        let columns: [S::F; V] = std::array::from_fn(|v| S::load(b.add(v * S::W)));
+        for (r, row) in acc.iter_mut().enumerate() {
+            let x = S::splat(*a.add(r * stride));
+            for (v, y) in row.iter_mut().enumerate() { *y = S::fma(x, columns[v], *y); }
+        }
+        a = a.add(1);
+        b = b.add(V * S::W);
+    }
+    for (r, row) in acc.iter().enumerate() {
+        for (v, x) in row.iter().enumerate() { S::store(c.add(r * c_stride + v * S::W), *x); }
+    }
+}
+
+macro_rules! by_rows {
+    ($rows:expr, $tile:ident, $S:ident, $args:tt) => {
+        match ($S::VECTORS, $rows) {
+            (2, 1) => $tile::<$S, 1, 2> $args, (2, 2) => $tile::<$S, 2, 2> $args, (2, 3) => $tile::<$S, 3, 2> $args,
+            (2, 4) => $tile::<$S, 4, 2> $args, (2, 5) => $tile::<$S, 5, 2> $args, (2, 6) => $tile::<$S, 6, 2> $args,
+            (2, 7) => $tile::<$S, 7, 2> $args, (2, 8) => $tile::<$S, 8, 2> $args, (2, 9) => $tile::<$S, 9, 2> $args,
+            (2, 10) => $tile::<$S, 10, 2> $args, (2, 11) => $tile::<$S, 11, 2> $args, (2, 12) => $tile::<$S, 12, 2> $args,
+            (4, 1) => $tile::<$S, 1, 4> $args, (4, 2) => $tile::<$S, 2, 4> $args, (4, 3) => $tile::<$S, 3, 4> $args,
+            (4, 4) => $tile::<$S, 4, 4> $args, (4, 5) => $tile::<$S, 5, 4> $args, (4, 6) => $tile::<$S, 6, 4> $args,
+            _ => unreachable!(),
+        }
+    };
+}
+
+/// c[rows][columns] (+)= a[rows][depth] * one panel, for any number of rows.
+#[inline(always)]
+unsafe fn panel_f32<S: Simd>(rows: usize, depth: usize, a: *const f32, stride: usize, b: *const f32, c: *mut f32, c_stride: usize, first: bool) {
+    let mut row = 0;
+    while row < rows {
+        let n = (rows - row).min(S::ROWS);
+        by_rows!(n, tile_f32, S, (depth, a.add(row * stride), stride, b, c.add(row * c_stride), c_stride, first));
+        row += n;
+    }
+}
+dispatch!(pub fn mul_panel_f32(rows: usize, depth: usize, a: *const f32, stride: usize, b: *const f32, c: *mut f32, c_stride: usize, first: bool) = panel_f32);
+
+#[inline(always)]
+unsafe fn tile_i8<S: Simd, const R: usize, const V: usize>(fours: usize, a: *const u8, stride: usize, b: *const i8, c: *mut i32, c_stride: usize) {
+    let mut acc = [[S::izero(); V]; R];
+    let (mut a, mut b) = (a, b);
+    for _ in 0..fours {
+        for (r, row) in acc.iter_mut().enumerate() {
+            let x = S::isplat(a.add(r * stride).cast::<i32>().read_unaligned());
+            for (v, y) in row.iter_mut().enumerate() { *y = S::dot(*y, x, b.add(v * S::W * 4)); }
+        }
+        a = a.add(4);
+        b = b.add(V * S::W * 4);
+    }
+    for (r, row) in acc.iter().enumerate() {
+        for (v, x) in row.iter().enumerate() { S::istore(c.add(r * c_stride + v * S::W), *x); }
+    }
+}
+#[inline(always)]
+unsafe fn panel_i8<S: Simd>(rows: usize, fours: usize, a: *const u8, stride: usize, b: *const i8, c: *mut i32, c_stride: usize) {
+    let mut row = 0;
+    while row < rows {
+        let n = (rows - row).min(S::ROWS);
+        by_rows!(n, tile_i8, S, (fours, a.add(row * stride), stride, b, c.add(row * c_stride), c_stride));
+        row += n;
+    }
+}
+dispatch!(fn mul_panel_i8(rows: usize, fours: usize, a: *const u8, stride: usize, b: *const i8, c: *mut i32, c_stride: usize) = panel_i8);
+
+/// Rows a kernel finishes at a time, so their outputs stay in the first-level cache: a multiple of every tile's rows.
+const BLOCK: usize = 48;
+
+/// How the work splits into tasks of at least `grain` products each: (rows, panels) of a task. A panel is read once for
+/// all rows where that leaves enough tasks to go around.
+fn split(rows: usize, panels: usize, per_panel: usize, grain: usize) -> (usize, usize) {
+    let wanted = 4 * pool().threads;
+    let rows_each = if panels >= wanted { rows } else {
+        rows.div_ceil(wanted.div_ceil(panels)).max(grain / per_panel.max(1)).next_multiple_of(BLOCK / 4)
+    };
+    let rows_each = rows_each.clamp(1, rows.max(1));
+    (rows_each, (grain / (rows_each * per_panel).max(1)).clamp(1, panels.max(1)))
+}
+
+/// y = x w + bias with float weights.
+pub struct Linear {
+    pub inputs: usize,
+    pub outputs: usize,
+    panels: Aligned<f32>,
+    bias: Aligned<f32>, // padded to whole panels
+}
+
+/// Depth of the blocks a wide panel is cut into, so it stays in the first-level cache over the rows.
+const DEPTH: usize = 512;
+
+impl Linear {
+    /// `weight(input, output)`.
+    pub fn new(inputs: usize, outputs: usize, weight: impl Fn(usize, usize) -> f32 + Sync, bias: Option<&[f32]>) -> Linear {
+        let width = tile().1;
+        let count = outputs.div_ceil(width);
+        let mut panels = Aligned::zeroed(count * width * inputs);
+        let out = Out::new(&mut panels);
+        pool().run(count, &|p| {
+            let panel = unsafe { out.slice(p * width * inputs, width * inputs) };
+            for (i, row) in panel.chunks_exact_mut(width).enumerate() {
+                for (o, x) in row.iter_mut().enumerate().take(outputs - p * width) { *x = weight(i, p * width + o); }
+            }
+        });
+        let mut padded = Aligned::zeroed(count * width);
+        if let Some(bias) = bias { padded[..outputs].copy_from_slice(bias); }
+        Linear { inputs, outputs, panels, bias: padded }
+    }
+
+    /// `x`: rows of inputs, `y`: rows of outputs.
+    pub fn apply(&self, rows: usize, x: &[f32], y: &mut [f32], after: After) {
+        let (width, inputs) = (tile().1, self.inputs);
+        let count = self.outputs.div_ceil(width);
+        assert!(x.len() >= rows * inputs && y.len() >= rows * self.outputs);
+        let (rows_each, panels_each) = split(rows, count, inputs * width, 1 << 19);
+        let (row_tasks, panel_tasks) = (rows.div_ceil(rows_each), count.div_ceil(panels_each));
+        let out = Out::new(y);
+        pool().run(row_tasks * panel_tasks, &|task| unsafe {
+            let (from, first) = (task % row_tasks * rows_each, task / row_tasks * panels_each);
+            let mut tile = [0f32; BLOCK * 32];
+            for p in first..(first + panels_each).min(count) {
+                for block in (from..(from + rows_each).min(rows)).step_by(BLOCK) {
+                    let rows = BLOCK.min((from + rows_each).min(rows) - block);
+                    for depth in (0..inputs).step_by(DEPTH) {
+                        mul_panel_f32(rows, DEPTH.min(inputs - depth), x.as_ptr().add(block * inputs + depth), inputs,
+                                      self.panels.as_ptr().add((p * inputs + depth) * width), tile.as_mut_ptr(), width, depth == 0);
+                    }
+                    let take = width.min(self.outputs - p * width);
+                    add_bias(tile.as_mut_ptr(), width, rows, self.bias.as_ptr().add(p * width));
+                    finish(after, &mut tile[..rows * width], width, rows, take, out.at(block * self.outputs + p * width), self.outputs);
+                }
+            }
+        });
+    }
+}
+
+/// A row-major matrix of 8-bit activations with one scale and zero point, as ONNX's DynamicQuantizeLinear makes it.
+#[derive(Default)]
+pub struct Quantized { data: Aligned<u8>, stride: usize, scale: f32, zero: i32, sums: Vec<i32>, columns: usize }
+
+#[inline(always)]
+unsafe fn range<S: Simd>(x: *const f32, n: usize, out: *mut f32) {
+    let (mut low, mut high, mut i) = (S::splat(0.0), S::splat(0.0), 0);
+    while i + S::W <= n { let v = S::load(x.add(i)); low = S::min(low, v); high = S::max(high, v); i += S::W; }
+    let (mut l, mut h) = ([0f32; 16], [0f32; 16]);
+    S::store(l.as_mut_ptr(), low);
+    S::store(h.as_mut_ptr(), high);
+    let (mut a, mut b) = (0f32, 0f32);
+    for k in 0..S::W { a = a.min(l[k]); b = b.max(h[k]); }
+    while i < n { a = a.min(*x.add(i)); b = b.max(*x.add(i)); i += 1; }
+    *out = a;
+    *out.add(1) = b;
+}
+dispatch!(fn find_range(x: *const f32, n: usize, out: *mut f32) = range);
+
+#[inline(always)]
+unsafe fn quantize<S: Simd>(x: *const f32, n: usize, scale: f32, zero: i32, out: *mut u8) -> i32 {
+    let flip = if S::SIGNED { 128u8 } else { 0 };
+    let (by, zero_v) = (S::splat(scale), S::isplat(zero));
+    let (mut i, mut sum) = (0, 0i32);
+    let mut lanes = [0i32; 16];
+    while i + S::W <= n {
+        S::istore(lanes.as_mut_ptr(), S::iadd(S::to_int(S::div(S::load(x.add(i)), by)), zero_v));
+        for (k, lane) in lanes.iter().enumerate().take(S::W) {
+            let q = (*lane).clamp(0, 255);
+            sum += q;
+            *out.add(i + k) = q as u8 ^ flip;
+        }
+        i += S::W;
+    }
+    while i < n {
+        let q = ((*x.add(i) / scale).round_ties_even() as i32 + zero).clamp(0, 255);
+        sum += q;
+        *out.add(i) = q as u8 ^ flip;
+        i += 1;
+    }
+    sum
+}
+dispatch!(fn quantize_row(x: *const f32, n: usize, scale: f32, zero: i32, out: *mut u8) -> i32 = quantize);
+
+/// The scale and zero point of numbers between these (and 0).
+fn quantization(low: f32, high: f32) -> (f32, i32) {
+    let scale = if low == high { 1.0 } else { (high - low) / 255.0 };
+    (scale, (0.0 - low / scale).clamp(0.0, 255.0).round_ties_even() as i32)
+}
+
+/// Quantises `x` in place but keeps it in floats: each value becomes its whole number less the zero point. Returns the
+/// scale. Sums of a few products of such numbers are exact.
+pub fn quantize_whole(x: &mut [f32]) -> f32 {
+    let mut ends = [0f32; 2];
+    unsafe { find_range(x.as_ptr(), x.len(), ends.as_mut_ptr()) };
+    let (scale, zero) = quantization(ends[0], ends[1]);
+    x.iter_mut().for_each(|x| *x = ((*x / scale).round_ties_even() + zero as f32).clamp(0.0, 255.0) - zero as f32);
+    scale
+}
+
+impl Quantized {
+    pub fn new(rows: usize, columns: usize, x: &[f32]) -> Quantized {
+        let (chunk, stride) = (8.min(rows.max(1)), columns.next_multiple_of(4));
+        let tasks = rows.div_ceil(chunk);
+        let mut ranges = vec![0f32; 2 * tasks];
+        let out = Out::new(&mut ranges);
+        let of = |t: usize| (t * chunk, chunk.min(rows - t * chunk));
+        pool().run(tasks, &|t| unsafe {
+            let (row, n) = of(t);
+            find_range(x[row * columns..].as_ptr(), n * columns, out.slice(2 * t, 2).as_mut_ptr());
+        });
+        let low = ranges.iter().step_by(2).fold(0f32, |a, b| a.min(*b));
+        let high = ranges.iter().skip(1).step_by(2).fold(0f32, |a, b| a.max(*b));
+        let (scale, zero) = quantization(low, high);
+        let mut data = Aligned::zeroed(rows * stride + 4);
+        let mut sums = vec![0i32; rows];
+        let (out, sums_out) = (Out::new(&mut data), Out::new(&mut sums));
+        pool().run(tasks, &|t| unsafe {
+            let (row, n) = of(t);
+            for r in row..row + n {
+                let line = out.slice(r * stride, stride);
+                sums_out.slice(r, 1)[0] = quantize_row(x[r * columns..].as_ptr(), columns, scale, zero, line.as_mut_ptr());
+                // Padding must count as nothing: its weights are zero.
+            }
+        });
+        Quantized { data, stride, scale, zero, sums, columns }
+    }
+}
+
+/// y = x w + bias with 8-bit weights of one scale and zero point: exactly the integers of ONNX's MatMulInteger.
+pub struct LinearI8 {
+    pub inputs: usize,
+    pub outputs: usize,
+    panels: Aligned<i8>,
+    sums: Aligned<i32>, // of each output's weights
+    zero: i32,
+    scale: f32,
+    bias: Aligned<f32>,
+}
+
+impl LinearI8 {
+    /// `weight(input, output)` unsigned, as stored, with its zero point.
+    pub fn new(inputs: usize, outputs: usize, weight: impl Fn(usize, usize) -> u8 + Sync, zero: u8, scale: f32, bias: Option<&[f32]>) -> LinearI8 {
+        let width = tile().1;
+        let (count, fours) = (outputs.div_ceil(width), inputs.div_ceil(4));
+        let mut panels = Aligned::zeroed(count * width * fours * 4);
+        let mut sums = Aligned::zeroed(count * width);
+        let (out, sums_out) = (Out::new(&mut panels), Out::new(&mut sums));
+        pool().run(count, &|p| {
+            let (panel, sums) = unsafe { (out.slice(p * width * fours * 4, width * fours * 4), sums_out.slice(p * width, width)) };
+            for o in 0..width.min(outputs - p * width) {
+                let mut sum = 0i32;
+                for i in 0..inputs {
+                    let w = (weight(i, p * width + o) ^ 128) as i8; // minus 128
+                    panel[(i / 4 * width + o) * 4 + i % 4] = w;
+                    sum += w as i32;
+                }
+                sums[o] = sum;
+            }
+        });
+        let mut padded = Aligned::zeroed(count * width);
+        if let Some(bias) = bias { padded[..outputs].copy_from_slice(bias); }
+        LinearI8 { inputs, outputs, panels, sums, zero: zero as i32 - 128, scale, bias: padded }
+    }
+
+    pub fn apply(&self, rows: usize, x: &Quantized, y: &mut [f32], after: After) {
+        let width = tile().1;
+        let (count, fours) = (self.outputs.div_ceil(width), self.inputs.div_ceil(4));
+        assert!(x.columns == self.inputs && x.sums.len() >= rows && y.len() >= rows * self.outputs);
+        let (rows_each, panels_each) = split(rows, count, self.inputs * width, 1 << 20);
+        let (row_tasks, panel_tasks) = (rows.div_ceil(rows_each), count.div_ceil(panels_each));
+        let out = Out::new(y);
+        let signed = matches!(level(), Level::Neon | Level::NeonDot);
+        // sum (a - za)(w - zw) = sum a w - za sum w - zw sum a + n za zw, with a stored minus 128 where signed.
+        let stored_zero = if signed { x.zero - 128 } else { x.zero };
+        let scale = x.scale * self.scale;
+        pool().run(row_tasks * panel_tasks, &|task| unsafe {
+            let (from, first) = (task % row_tasks * rows_each, task / row_tasks * panels_each);
+            let (mut tile, mut values) = ([0i32; BLOCK * 32], [0f32; BLOCK * 32]);
+            for p in first..(first + panels_each).min(count) {
+                for block in (from..(from + rows_each).min(rows)).step_by(BLOCK) {
+                    let rows = BLOCK.min((from + rows_each).min(rows) - block);
+                    mul_panel_i8(rows, fours, x.data.as_ptr().add(block * x.stride), x.stride,
+                                 self.panels.as_ptr().add(p * width * fours * 4), tile.as_mut_ptr(), width);
+                    for r in 0..rows {
+                        let line = -self.zero * (x.sums[block + r] - self.inputs as i32 * x.zero);
+                        finish_i8(width, tile.as_ptr().add(r * width), self.sums.as_ptr().add(p * width), stored_zero, line, scale,
+                                  self.bias.as_ptr().add(p * width), values.as_mut_ptr().add(r * width));
+                    }
+                    let take = width.min(self.outputs - p * width);
+                    finish(after, &mut values[..rows * width], width, rows, take, out.at(block * self.outputs + p * width), self.outputs);
+                }
+            }
+        });
+    }
+}
+
+#[inline(always)]
+unsafe fn finish_i8_v<S: Simd>(width: usize, dots: *const i32, sums: *const i32, zero: i32, line: i32, scale: f32, bias: *const f32, out: *mut f32) {
+    for o in 0..width {
+        *out.add(o) = (*dots.add(o) - zero * *sums.add(o) + line) as f32 * scale + *bias.add(o);
+    }
+}
+dispatch!(fn finish_i8(width: usize, dots: *const i32, sums: *const i32, zero: i32, line: i32, scale: f32, bias: *const f32, out: *mut f32) = finish_i8_v);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Random(u64);
+    impl Random {
+        fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
+        fn float(&mut self) -> f32 { (self.next() % 20001) as f32 / 10000.0 - 1.0 }
+    }
+
+    #[test]
+    fn float_product_matches_the_definition() {
+        let mut random = Random(7);
+        for (rows, inputs, outputs) in [(1, 1, 1), (7, 5, 3), (13, 600, 33), (100, 64, 144)] {
+            let w: Vec<f32> = (0..inputs * outputs).map(|_| random.float()).collect();
+            let b: Vec<f32> = (0..outputs).map(|_| random.float()).collect();
+            let x: Vec<f32> = (0..rows * inputs).map(|_| random.float()).collect();
+            let mut y = vec![0f32; rows * outputs];
+            Linear::new(inputs, outputs, |i, o| w[i * outputs + o], Some(&b)).apply(rows, &x, &mut y, After::Map(&|v| v.iter_mut().for_each(|v| *v *= 2.0)));
+            for r in 0..rows { for o in 0..outputs {
+                let want = 2.0 * ((0..inputs).map(|i| x[r * inputs + i] as f64 * w[i * outputs + o] as f64).sum::<f64>() + b[o] as f64);
+                assert!((y[r * outputs + o] as f64 - want).abs() < 1e-3, "{rows}x{inputs}x{outputs}");
+            } }
+        }
+    }
+
+    #[test]
+    fn integer_product_is_exact() {
+        let mut random = Random(9);
+        for (rows, inputs, outputs) in [(1, 1, 1), (7, 5, 3), (13, 602, 33), (50, 64, 144)] {
+            for extreme in [false, true] {
+                let zero = (random.next() % 256) as u8;
+                let w: Vec<u8> = (0..inputs * outputs).map(|_| if extreme { (random.next() % 2 * 255) as u8 } else { random.next() as u8 }).collect();
+                let x: Vec<f32> = (0..rows * inputs).map(|_| if extreme { (random.next() % 2) as f32 } else { random.float() }).collect();
+                let q = Quantized::new(rows, inputs, &x);
+                let flip = matches!(level(), Level::Neon | Level::NeonDot) as i32 * 128;
+                let mut y = vec![0f32; rows * outputs];
+                LinearI8::new(inputs, outputs, |i, o| w[i * outputs + o], zero, 1.0 / q.scale, None).apply(rows, &q, &mut y, After::Store);
+                for r in 0..rows { for o in 0..outputs {
+                    let want: i32 = (0..inputs).map(|i| ((q.data[r * q.stride + i] as i32 ^ flip) - q.zero) * (w[i * outputs + o] as i32 - zero as i32)).sum();
+                    let got = y[r * outputs + o] / (q.scale * (1.0 / q.scale));
+                    assert!((got - want as f32).abs() <= want.abs() as f32 * 1e-6, "{got} {want}");
+                } }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+    use std::time::Instant;
+
+    fn median(mut run: impl FnMut()) -> (f64, f64) {
+        let mut times: Vec<f64> = (0..12).map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let start = Instant::now();
+            run();
+            start.elapsed().as_secs_f64() * 1e3
+        }).collect();
+        times.sort_by(f64::total_cmp);
+        (times[6], times[0])
+    }
+
+    /// cargo test --release speed -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement"]
+    fn speed() {
+        let threads = pool().threads;
+        {
+            let _s = pool().session();
+            let start = Instant::now();
+            for _ in 0..10000 { pool().run(threads * 2, &|_| {}); }
+            println!("a section with nothing to do: {:.2} us", start.elapsed().as_secs_f64() * 100.0);
+        }
+        let rows = 198;
+        for (count, repeat) in [(1, 84), (28, 3)] {
+            let layers: Vec<(Linear, Linear)> = (0..count).map(|l| (Linear::new(512, 2048, |i, o| (i * o + l) as f32 * 1e-9, None), Linear::new(2048, 512, |i, o| (i * o + l) as f32 * 1e-9, None))).collect();
+            let (mut x, mut y) = (Aligned::of(&vec![0.1f32; rows * 512]), Aligned::zeroed(rows * 2048));
+            for part in 0..2 {
+                let (_, best) = median(|| { let _s = pool().session(); for _ in 0..repeat { for (a, b) in &layers { if part == 0 { a.apply(rows, &x, &mut y, After::Store) } else { b.apply(rows, &y, &mut x, After::Store) } } } });
+                println!("  {count} layers, part {part}: {:.0} GFLOPS", 84.0 * 2.0 * 512.0 * 2048.0 * rows as f64 / best / 1e6);
+            }
+        }
+        if std::env::var("SHORT").is_ok() { return; }
+        let layers: Vec<(Linear, Linear)> = (0..28).map(|l| (Linear::new(512, 2048, |i, o| (i * o + l) as f32 * 1e-9, None), Linear::new(2048, 512, |i, o| (i * o + l) as f32 * 1e-9, None))).collect();
+        let (mut x, mut y) = (Aligned::of(&vec![0.1f32; rows * 512]), Aligned::zeroed(rows * 2048));
+        let (time, best) = median(|| { let _s = pool().session(); for _ in 0..3 { for (a, b) in &layers { a.apply(rows, &x, &mut y, After::Store); b.apply(rows, &y, &mut x, After::Store); } } });
+        let work = 3.0 * 28.0 * 2.0 * 2.0 * 512.0 * 2048.0 * rows as f64;
+        println!("{threads} threads, {:?}: f32 {time:.1} ms for 3 steps (best {best:.1}): {:.0} GFLOPS (best {:.0})", level(), work / time / 1e6, work / best / 1e6);
+        drop(layers);
+        let rows = 219;
+        let layers: Vec<(LinearI8, LinearI8)> = (0..56).map(|l| (LinearI8::new(1024, 4096, |i, o| (i * o + l) as u8, 120, 1e-3, None), LinearI8::new(4096, 1024, |i, o| (i * o + l) as u8, 120, 1e-3, None))).collect();
+        let (mut x, mut y) = (Aligned::of(&vec![0.1f32; rows * 1024]), Aligned::zeroed(rows * 4096));
+        let (time, best) = median(|| { let _s = pool().session(); for (a, b) in &layers { a.apply(rows, &Quantized::new(rows, 1024, &x), &mut y, After::Store); b.apply(rows, &Quantized::new(rows, 4096, &y), &mut x, After::Store); } });
+        let work = 56.0 * 2.0 * 1024.0 * 4096.0 * rows as f64;
+        println!("  8 bit {time:.1} ms (best {best:.1}): {:.0} GMAC/s (best {:.0})", work / time / 1e6, work / best / 1e6);
+    }
+}
