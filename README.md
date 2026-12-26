@@ -45,46 +45,44 @@ npm run release:roam:local -- --out ~/pi-roam-release --skip-test   # in the Pi 
 
 ## The speech service
 
-Voice mode needs a speech service: [sts-server](https://github.com/earendil-works/sts-server) (speech to text with
-Silero VAD and Parakeet TDT 0.6B v3; text to speech with Supertonic 3, Kokoro and Kyutai Pocket TTS; CPU only, one
-Docker image with the models baked in). Voice mode uses its `/room` WebSocket, `GET /voices` and `POST /speak`, each
-with `Authorization: Bearer $VOICE_TOKEN`. (The older copy in Pi's repository, `apps/p2/voice-server`, has no `/room`
-and doesn't work with this plugin.)
+Voice mode needs a speech service. The plugin brings one, and it can use one elsewhere.
 
-Run it as its README says: build the image, keep the token in `.env`, start it with Docker Compose, and put it behind
-an https reverse proxy:
+**On this machine** (Global's Settings → Speech service → Where it runs). The plugin's own speech server, `pi-speech`:
+one executable per system in `bin/` (speech to text with Silero VAD and Parakeet TDT 0.6B v3, text to speech with
+Supertonic 3; CPU only). Nothing else to install, no address, no token, no domain.
+
+- The first time it downloads its models, about 1.1 GB, into the Pi's cache folder (`badlogic.voice/models`), each file
+  checked; a download that broke goes on where it stopped. The Settings show how far it is.
+- It listens on 127.0.0.1 only, on a free port, with a token made at each start. It starts and ends with the Pi, and is
+  started again should it die.
+- It holds the models in memory only while voice mode is in use, and 10 minutes after.
+- What you say never leaves the machine the Pi runs on.
+- Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer an address only.
+
+**At an address.** The same server, or [sts-server](https://github.com/earendil-works/sts-server), on another machine:
+for a Pi on a small one. Voice mode uses its `/room` WebSocket, `GET /voices` and `POST /speak`, each with `Authorization:
+Bearer $VOICE_TOKEN`:
 
 ```sh
-git clone https://github.com/earendil-works/sts-server && cd sts-server
-docker build -t sts-server .
-echo "VOICE_TOKEN=$(openssl rand -hex 32)" > .env
-cat > docker-compose.yml <<'YAML'
-services:
-  speech:
-    image: sts-server
-    restart: unless-stopped
-    env_file: .env
-    ports:
-      - "127.0.0.1:8000:8000"
-YAML
-docker compose up -d
-curl -s http://127.0.0.1:8000/health   # {"ok": true}
+VOICE_TOKEN=$(openssl rand -hex 32) HOST=0.0.0.0 PORT=8000 pi-speech serve --download --data ~/.cache/pi-speech
 ```
 
-Then route a domain to it (Caddy: `voice.example.com { reverse_proxy 127.0.0.1:8000 }`). Its other settings
-(engines, default voice, the pause that ends an utterance) are environment variables, listed in its README.
+Put it behind an https reverse proxy (Caddy: `voice.example.com { reverse_proxy 127.0.0.1:8000 }`).
+
+A voice chosen earlier that the service no longer has (Kokoro's or Pocket's) falls back to its default.
 
 ## Setting it up in your Pi (the owner)
 
 The **Speech service** (`badlogic.voice.speech`) is seeded in Global, so every session reaches it. It is configuration:
-Global's Settings (Settings → What is here, under Configuration) lists it. Point it at your sts-server:
+Global's Settings (Settings → What is here, under Configuration) lists it. Nothing runs until you choose **On this
+machine** there. For one at an address instead:
 
 1. **Address:** your service's https address, `https://voice.example.com` (no trailing slash needed).
-2. **Token:** the `VOICE_TOKEN` from its `.env`, in New token. It is kept in Pi's Secrets; no page and no worker ever
-   gets it back, and the field clears once it is stored.
+2. **Token:** its `VOICE_TOKEN`, in New token. It is kept in Pi's Secrets; no page and no worker ever gets it back, and
+   the field clears once it is stored.
 
-Its Voices row then counts the service's engines and voices (or says why it doesn't answer). The microphone shows in
-the composers once both are set.
+Its Voices row then counts the service's engines and voices (or says why it doesn't answer). The microphone shows in the
+composers once the service is ready.
 
 Or set the token from a shell on the server's machine without it appearing anywhere else (not in a form, a tool call
 or a transcript): the Speech service makes a single-use address valid for 5 minutes (its `tokenDrop`; for an agent that
@@ -94,8 +92,8 @@ is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a
 sed -n 's/^VOICE_TOKEN=//p' .env | curl -fsS --data-binary @- "https://<your pi><path>"
 ```
 
-Agents also get `badlogic__voice__speech__read` (the address, whether the token is set) and `__configure` (the
-address, Admin of Global).
+Agents also get `badlogic__voice__speech__read` (where it runs, the address, whether the token is set) and `__configure`
+(where it runs, the address; Admin of Global).
 
 The agents have these three tools from a set, **Speech service tools** (`badlogic.voice.tools`): one at Global with every
 tool on. Settings → Things → Agent tools → Speech service tools switches single ones off for a place and everything below
@@ -108,6 +106,10 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 
 ## Design
 
+- **Its own speech server is a process of the Pi's server** (`own-process.ts`), never of a session's worker, held from the
+  server's start. It runs a copy of its file from the cache folder, so an update of the plugin can replace the file while
+  it runs (Windows refuses that), and gets only what a system needs of the Pi's environment. Its standard input ties it
+  to the Pi: it ends when that closes, however the Pi ended.
 - **The speech service is a thing in Global**, seeded (one in Pi), token in Secrets (as the game lab's speech service).
   Admins of Global (the owner) manage it; everyone may read its address and whether a token is set.
 - **Who may use voice in a session:** whoever may send to its agent (Send on the session's agent thing, as
@@ -138,7 +140,9 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | File | What |
 | --- | --- |
 | `contract.ts` | the Speech service kind, the speech service tools, `VoiceService`, `VoiceMode`, the preferences, the routes |
-| `store.ts` | the speech service's address and token handle |
+| `store.ts` | the speech service's address and token handle, and whether it runs on this machine |
+| `own-process.ts`, `own-speech.ts` | the plugin's own speech server: kept running, its download followed |
+| `bin/` | `pi-speech` for each system (`pi-speech-<system>-<arch>`), built by its repository's CI |
 | `speech.ts` | the kind's server, the service's voices, the token drop, `VoiceService` |
 | `bridge.ts` | the voice room's socket, bridged to the service's `/room` |
 | `routes.ts` | a voice's sample, the voice log, the token drop's address |

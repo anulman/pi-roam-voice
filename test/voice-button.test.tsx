@@ -1,6 +1,6 @@
 // Voice mode on the page (page stand-ins): the composer's microphone shows only in a session's conversation, while the
 // speech service is set up and the reader may send to the agent; a tap without a microphone (jsdom has none) says why
-// on the button and in the line under the composer. The Voice section of the person's settings lists the service's
+// on the button and in the line under the composer. The Speech service's Settings: on this machine or at an address. The Voice section of the person's settings lists the service's
 // voices, and a voice picked is saved as the person's preference.
 
 import assert from "node:assert/strict";
@@ -17,8 +17,9 @@ import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns, type StandIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
-import { VoiceMode, VoiceService, type Voices } from "../contract.ts";
+import { type OwnProgress, VoiceMode, VoiceService, type Voices } from "../contract.ts";
 import { voicesOf } from "../speech.ts";
+import { SpeechSettings } from "../speech-settings.tsx";
 import { VoiceButton, VoiceStatus } from "../voice-button.tsx";
 import { VoiceSection } from "../voice-settings.tsx";
 import { FAKE_VOICES } from "./fake-speech.ts";
@@ -153,10 +154,10 @@ it("shows nothing for a reader who may only read the conversation", async () => 
 	assert.equal(document.querySelector("[data-voice-button]"), null);
 });
 
-it("shows nothing while the speech service has no address or token", async () => {
+it("shows nothing while the speech service isn't set up", async () => {
 	const p = await open([service(false), worker(["read", "send", "stop"])]);
 	p.render(<VoiceSection />);
-	await p.screen.findByText(/needs the speech service's address and token/);
+	await p.screen.findByText(/needs the speech service/);
 	p.render(<Composer />);
 	await new Promise((resolve) => setTimeout(resolve, 50));
 	assert.equal(document.querySelector("[data-voice-button]"), null);
@@ -180,4 +181,52 @@ it("lists the service's voices in the Voice section and saves the one picked as 
 			language: "en",
 		});
 	});
+});
+
+/** The Speech service's Settings with `data` read, for its admin; what `setOwn` was asked. */
+async function speechSettings(own: boolean, progress: Partial<OwnProgress>) {
+	const asked: unknown[] = [];
+	const held = {
+		data: {
+			url: "https://voice.example.com",
+			tokenSet: true,
+			own,
+			ownProgress: { supported: true, phase: "off", done: 0, total: 0, problem: null, ...progress },
+		},
+		can: {
+			manage: {
+				setOwn: async (args: unknown) => {
+					asked.push(args);
+					return null;
+				},
+			},
+		},
+	};
+	const p = await open([service(true)]);
+	const props = { held, readOnly: false } as unknown as Parameters<typeof SpeechSettings>[0];
+	p.render(<SpeechSettings {...props} />);
+	return { p, asked };
+}
+
+it("says how far this machine's speech server is, without the address it doesn't need", async () => {
+	const { p } = await speechSettings(true, { phase: "downloading", done: 270e6, total: 1070e6 });
+	await p.screen.findByText("Downloading: 25 % of 1.1 GB");
+	assert.equal(document.querySelector("[data-speech-address]"), null);
+});
+
+it("says why it failed", async () => {
+	const { p } = await speechSettings(true, { phase: "failed", problem: "no space left" });
+	await p.screen.findByText("Failed; trying again");
+	await p.screen.findByText("no space left");
+});
+
+it("shows an address and its token elsewhere, and offers this machine only where the plugin has a server for it", async () => {
+	const { p } = await speechSettings(false, {});
+	await p.screen.findByText("At an address");
+	assert.ok(document.querySelector("[data-speech-address]"));
+	assert.equal(document.querySelector("[data-speech-own]"), null);
+	await page?.close(context);
+	await speechSettings(false, { supported: false });
+	await waitFor(() => assert.ok(document.querySelector("[data-speech-address]")));
+	assert.equal(document.querySelector("[data-speech-where]"), null);
 });
