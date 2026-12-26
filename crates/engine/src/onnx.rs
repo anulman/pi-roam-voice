@@ -68,10 +68,22 @@ fn tensor(bytes: &[u8]) -> Result<(&str, Tensor<'_>)> {
     Ok((name, out))
 }
 
+/// Tells the system that these bytes of a mapped file are not needed in memory any more: a model is copied tensor by
+/// tensor, and file and copy together would double what loading takes.
+fn done_with(_bytes: &[u8]) {
+    #[cfg(unix)]
+    unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        let (start, end) = ((_bytes.as_ptr() as usize).next_multiple_of(page), (_bytes.as_ptr() as usize + _bytes.len()) / page * page);
+        if end > start { libc::madvise(start as *mut _, end - start, libc::MADV_DONTNEED); }
+    }
+}
+
 impl Tensor<'_> {
     pub fn floats(&self) -> Result<Vec<f32>> {
         ensure!(self.kind == 1, "not a float tensor");
         let out = if self.raw.is_empty() { self.floats.clone() } else { floats(self.raw) };
+        done_with(self.raw);
         ensure!(out.len() == self.shape.iter().product::<usize>(), "a tensor of the wrong size");
         Ok(out)
     }
@@ -79,6 +91,7 @@ impl Tensor<'_> {
     pub fn quantized(&self) -> Result<(Vec<u8>, bool)> {
         ensure!(self.kind == 2 || self.kind == 3, "not an 8-bit tensor");
         let out: Vec<u8> = if self.raw.is_empty() { self.ints.iter().map(|x| *x as u8).collect() } else { self.raw.to_vec() };
+        done_with(self.raw);
         ensure!(out.len() == self.shape.iter().product::<usize>(), "a tensor of the wrong size");
         Ok((out, self.kind == 3))
     }

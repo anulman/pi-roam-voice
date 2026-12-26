@@ -563,7 +563,7 @@ pub(crate) mod reference {
     fn turned(x: &[f32], channels: usize) -> Vec<f32> { let n = x.len() / channels; (0..x.len()).map(|i| x[i % channels * n + i / channels]).collect() }
 
     #[test]
-    #[ignore = "needs the models and reference tensors"]
+    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (tensors of the original; see the comment above)"]
     fn matches_the_reference() {
         let start = std::time::Instant::now();
         let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
@@ -605,7 +605,7 @@ pub(crate) mod reference {
     /// Whole sentences: PI_SPEECH_CASES/cases.json lists {voice, language, speed, text}; NNN.noise and NNN.audio are what
     /// the reference implementation started from and made.
     #[test]
-    #[ignore = "needs the models and reference cases"]
+    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_CASES (see the comment above)"]
     fn says_the_cases() {
         let dir = std::env::var("PI_SPEECH_CASES").unwrap();
         let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
@@ -636,7 +636,7 @@ mod speed {
 
     /// Times to the first chunk and to the end, with a pause before each as in a conversation.
     #[test]
-    #[ignore = "a measurement; needs the models"]
+    #[ignore = "a measurement; needs PI_SPEECH_MODELS (a model folder)"]
     fn speed() {
         let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         println!("{} threads, {:?}", pool().threads, crate::simd::level());
@@ -656,5 +656,32 @@ mod speed {
             let (middle, best) = (times[runs / 2], times[0]);
             println!("{name:7} first {:5.0} ms, all {:5.0} ms (best {:.0}, {:.0})", middle.0, middle.1, best.0, best.1);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod memory {
+    use super::*;
+
+    fn status(what: &str) -> usize {
+        let text = std::fs::read_to_string("/proc/self/status").unwrap();
+        text.lines().find(|l| l.starts_with(what)).unwrap().split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
+    }
+
+    #[test]
+    #[ignore = "a measurement; needs PI_SPEECH_MODELS (a model folder)"]
+    fn memory() {
+        let dir = std::env::var("PI_SPEECH_MODELS").unwrap();
+        println!("before {} MB", status("VmRSS"));
+        let start = std::time::Instant::now();
+        let tts = crate::load_tts(Path::new(&dir)).unwrap();
+        println!("Supertonic after {:.0} ms: {} MB", start.elapsed().as_secs_f64() * 1e3, status("VmRSS"));
+        let start = std::time::Instant::now();
+        let stt = crate::load_stt(Path::new(&dir)).unwrap();
+        println!("Parakeet too after {:.0} ms: {} MB, peak {} MB", start.elapsed().as_secs_f64() * 1e3, status("VmRSS"), status("VmHWM"));
+        stt.transcribe(&vec![0.01; 30 * 16_000], &AtomicBool::new(false)).unwrap();
+        println!("after 30 s of audio: {} MB, peak {} MB", status("VmRSS"), status("VmHWM"));
+        drop((tts, stt));
+        println!("dropped: {} MB", status("VmRSS"));
     }
 }

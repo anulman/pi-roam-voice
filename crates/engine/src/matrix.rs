@@ -7,46 +7,59 @@ use crate::pool::{pool, Out};
 use crate::simd::{dispatch, level, Level, Simd};
 use std::sync::Mutex;
 
-/// A vector aligned to cache lines. Outputs of products must be: a panel's outputs then have cache lines of their own,
-/// where neighbours on two cores would otherwise take one from each other for every row.
-pub struct Aligned<T: Copy> { ptr: *mut T, len: usize, spare: Option<usize> }
-unsafe impl<T: Copy + Send> Send for Aligned<T> {}
-unsafe impl<T: Copy + Sync> Sync for Aligned<T> {}
+/// Zeroed memory, aligned to cache lines. Large pieces are mappings of their own: they go back to the system when
+/// dropped, which an allocator need not do, and may lie in large pages.
+struct Memory { ptr: *mut u8, bytes: usize, map: Option<memmap2::MmapMut> }
+unsafe impl Send for Memory {}
+unsafe impl Sync for Memory {}
 
-/// Buffers between uses, (address, bytes): fresh memory costs a page fault every 4 KB, which a sentence's many
-/// buffers would pay again and again.
-static SPARE: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
-
-fn lines(bytes: usize) -> std::alloc::Layout { std::alloc::Layout::from_size_align(bytes.max(1), 64).expect("a layout") }
-
-/// Gives the spare buffers back to the system.
-pub fn drop_spares() {
-    for (ptr, bytes) in std::mem::take(&mut *SPARE.lock().unwrap_or_else(|p| p.into_inner())) {
-        unsafe { std::alloc::dealloc(ptr as *mut u8, lines(bytes)) }
+impl Memory {
+    const LARGE: usize = 1 << 20;
+    fn layout(bytes: usize) -> std::alloc::Layout { std::alloc::Layout::from_size_align(bytes, 64).expect("a layout") }
+    fn new(bytes: usize) -> Memory {
+        let bytes = bytes.max(64);
+        if bytes >= Self::LARGE {
+            let mut map = memmap2::MmapMut::map_anon(bytes).expect("out of memory");
+            #[cfg(target_os = "linux")]
+            let _ = map.advise(memmap2::Advice::HugePage);
+            return Memory { ptr: map.as_mut_ptr(), bytes, map: Some(map) };
+        }
+        let ptr = unsafe { std::alloc::alloc_zeroed(Self::layout(bytes)) };
+        assert!(!ptr.is_null(), "out of memory");
+        Memory { ptr, bytes, map: None }
+    }
+}
+impl Drop for Memory {
+    fn drop(&mut self) {
+        if self.map.is_none() { unsafe { std::alloc::dealloc(self.ptr, Self::layout(self.bytes)) } }
     }
 }
 
+/// Memory between uses: fresh pages cost time that a sentence's many buffers would pay again and again.
+static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
+/// Larger pieces are not kept: only long utterances need them.
+const MOST_SPARE: usize = 32 << 20;
+
+/// Gives the spare buffers back to the system.
+pub fn drop_spares() { SPARE.lock().unwrap_or_else(|p| p.into_inner()).clear(); }
+
+/// Numbers aligned to cache lines. Outputs of products must be: a panel's outputs then have cache lines of their own,
+/// where neighbours on two cores would otherwise take one from each other for every row.
+pub struct Aligned<T: Copy> { memory: Option<Memory>, len: usize, keep: bool, of: std::marker::PhantomData<T> }
+
 impl<T: Copy> Aligned<T> {
-    /// Zeroes; `T` is a number.
     pub fn zeroed(len: usize) -> Self {
-        let ptr = unsafe { std::alloc::alloc_zeroed(lines(len * std::mem::size_of::<T>())) } as *mut T;
-        assert!(!ptr.is_null(), "out of memory");
-        Aligned { ptr, len, spare: None }
+        Aligned { memory: Some(Memory::new(len * std::mem::size_of::<T>())), len, keep: false, of: std::marker::PhantomData }
     }
     /// Any numbers: for what is written before it is read. Its memory is kept for the next one.
     pub fn any(len: usize) -> Self {
         let bytes = (len * std::mem::size_of::<T>()).max(64);
         let mut spare = SPARE.lock().unwrap_or_else(|p| p.into_inner());
-        let fits = (0..spare.len()).filter(|i| (bytes..=8 * bytes + (1 << 16)).contains(&spare[*i].1)).min_by_key(|i| spare[*i].1);
-        if let Some(i) = fits {
-            let (ptr, bytes) = spare.swap_remove(i);
-            return Aligned { ptr: ptr as *mut T, len, spare: Some(bytes) };
-        }
+        let fits = (0..spare.len()).filter(|i| (bytes..=8 * bytes + (1 << 16)).contains(&spare[*i].bytes)).min_by_key(|i| spare[*i].bytes);
+        let memory = fits.map(|i| spare.swap_remove(i));
         drop(spare);
-        let bytes = bytes.next_power_of_two();
-        let ptr = unsafe { std::alloc::alloc_zeroed(lines(bytes)) } as *mut T;
-        assert!(!ptr.is_null(), "out of memory");
-        Aligned { ptr, len, spare: Some(bytes) }
+        let memory = memory.unwrap_or_else(|| Memory::new(if bytes < MOST_SPARE { bytes.next_power_of_two() } else { bytes }));
+        Aligned { memory: Some(memory), len, keep: true, of: std::marker::PhantomData }
     }
     pub fn of(x: &[T]) -> Self {
         let mut out = Self::any(x.len());
@@ -57,24 +70,24 @@ impl<T: Copy> Aligned<T> {
     pub fn grow(&mut self, len: usize) {
         if self.len < len { *self = Self::any(len); }
     }
+    fn ptr(&self) -> *mut T { self.memory.as_ref().map_or(std::ptr::NonNull::dangling().as_ptr(), |m| m.ptr.cast()) }
 }
 impl<T: Copy> Default for Aligned<T> {
     fn default() -> Self { Self::any(0) }
 }
 impl<T: Copy> Drop for Aligned<T> {
     fn drop(&mut self) {
-        match self.spare {
-            Some(bytes) => SPARE.lock().unwrap_or_else(|p| p.into_inner()).push((self.ptr as usize, bytes)),
-            None => unsafe { std::alloc::dealloc(self.ptr.cast(), lines(self.len * std::mem::size_of::<T>())) },
+        if let Some(memory) = self.memory.take().filter(|m| self.keep && m.bytes <= MOST_SPARE) {
+            SPARE.lock().unwrap_or_else(|p| p.into_inner()).push(memory);
         }
     }
 }
 impl<T: Copy> std::ops::Deref for Aligned<T> {
     type Target = [T];
-    fn deref(&self) -> &[T] { unsafe { std::slice::from_raw_parts(self.ptr, self.len) } }
+    fn deref(&self) -> &[T] { unsafe { std::slice::from_raw_parts(self.ptr(), self.len) } }
 }
 impl<T: Copy> std::ops::DerefMut for Aligned<T> {
-    fn deref_mut(&mut self) -> &mut [T] { unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) } }
+    fn deref_mut(&mut self) -> &mut [T] { unsafe { std::slice::from_raw_parts_mut(self.ptr(), self.len) } }
 }
 
 /// What becomes of a product's outputs, bias added.

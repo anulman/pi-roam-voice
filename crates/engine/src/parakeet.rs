@@ -8,7 +8,7 @@
 
 use crate::features::{Features, MELS};
 use crate::matrix::{quantize_whole, After, Aligned, LinearI8, Quantized};
-use crate::nn::{glu, no_extra, silu, Depthwise, LayerNorm, Memory, Packed};
+use crate::nn::{glu, largest, lstm, no_extra, silu, Depthwise, LayerNorm, Memory, Packed};
 use crate::onnx::{with_file, Model};
 use crate::pool::{pool, Out};
 use anyhow::{ensure, Context, Result};
@@ -197,9 +197,7 @@ impl Layer {
         // Distances from rows - 1 (the last row looking at the first) down to -(rows - 1).
         let distances = 2 * rows - 1;
         let made = apply(&self.positions, distances, positions);
-        let mut places: Vec<Packed> = (0..HEADS).map(|_| Packed::new(HEAD, distances)).collect();
-        let out = Out::new(&mut places);
-        pool().run(HEADS, &|h| unsafe { out.slice(h, 1) }[0].fill(|d, at| made[(at * HEADS + h) * HEAD + d]));
+        let places = Packed::heads(distances, HEADS, &made[..distances * WIDTH], true);
         let (mut to_keys, mut to_positions) = (Aligned::of(&queries), queries);
         for (queries, bias) in [(&mut to_keys, &self.to_keys), (&mut to_positions, &self.to_positions)] {
             each_row(queries, WIDTH, &|_, line| line.iter_mut().zip(bias).for_each(|(q, b)| *q += b));
@@ -294,13 +292,7 @@ impl Predictor {
         for (i, layer) in self.layers.iter().enumerate() {
             let mut gates = apply(&layer.input, 1, &Quantized::new(1, STATE, &x));
             layer.state.apply(1, &Quantized::new(1, STATE, &state.hidden[i]), &mut gates, After::Onto(1.0));
-            // ONNX's order: input, output, forget, cell.
-            let sigmoid = |x: f32| 1.0 / (1.0 + (-x).exp());
-            for n in 0..STATE {
-                let cell = sigmoid(gates[2 * STATE + n]) * state.cell[i][n] + sigmoid(gates[n]) * gates[3 * STATE + n].tanh();
-                state.cell[i][n] = cell;
-                x[n] = sigmoid(gates[STATE + n]) * cell.tanh();
-            }
+            lstm(&gates, &mut state.cell[i], &mut x);
             state.hidden[i].copy_from_slice(&x);
         }
         x
@@ -317,8 +309,6 @@ impl Joiner {
 }
 
 pub struct Parakeet { features: Features, encoder: Encoder, predictor: Predictor, joiner: Joiner, symbols: Vec<String>, start: (Vec<f32>, State), one: Mutex<()> }
-
-fn largest(x: &[f32]) -> usize { x.iter().enumerate().fold((0, f32::NEG_INFINITY), |best, (i, x)| if *x > best.1 { (i, *x) } else { best }).0 }
 
 impl Drop for Parakeet {
     fn drop(&mut self) { crate::matrix::drop_spares(); }
@@ -390,7 +380,7 @@ mod reference {
     use crate::supertonic::reference::{read, snr};
 
     #[test]
-    #[ignore = "needs the models and reference tensors"]
+    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (tensors of the original; see the comment above)"]
     fn matches_the_reference() {
         let start = std::time::Instant::now();
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
@@ -442,7 +432,7 @@ mod speed {
 
     /// Times for the reference cases' audio, with a pause before each.
     #[test]
-    #[ignore = "a measurement; needs the models and reference tensors"]
+    #[ignore = "a measurement; needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (NAME.audio: 16 kHz floats)"]
     fn speed() {
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         let runs: usize = std::env::var("RUNS").ok().and_then(|x| x.parse().ok()).unwrap_or(9);
@@ -495,7 +485,7 @@ mod corpus {
 
     /// Writes the text of every PI_SPEECH_CLIPS/*.f32 (16 kHz floats), a line each, to PI_SPEECH_TEXTS.
     #[test]
-    #[ignore = "needs the models and clips"]
+    #[ignore = "needs PI_SPEECH_MODELS (a model folder), PI_SPEECH_CLIPS and PI_SPEECH_TEXTS (see the comment above)"]
     fn corpus() {
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         let mut files: Vec<_> = std::fs::read_dir(std::env::var("PI_SPEECH_CLIPS").unwrap()).unwrap().map(|f| f.unwrap().path()).collect();

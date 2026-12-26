@@ -62,6 +62,46 @@ unsafe fn silu_v<S: Simd>(x: *mut f32, n: usize) {
 dispatch!(fn silu_raw(x: *mut f32, n: usize) = silu_v);
 pub fn silu(x: &mut [f32]) { unsafe { silu_raw(x.as_mut_ptr(), x.len()) } }
 
+/// One step of an LSTM, from the sums at its gates in ONNX's order: input, output, forget, cell. `cell` moves on.
+#[inline(always)]
+unsafe fn lstm_v<S: Simd>(gates: *const f32, n: usize, cell: *mut f32, hidden: *mut f32) {
+    let (one, two) = (S::splat(1.0), S::splat(2.0));
+    let mut i = 0;
+    while i + S::W <= n {
+        let (a, b, c, d) = (S::load(gates.add(i)), S::load(gates.add(n + i)), S::load(gates.add(2 * n + i)), S::load(gates.add(3 * n + i)));
+        let zero = S::splat(0.0);
+        let keep = S::div(one, S::add(one, exp::<S>(S::sub(zero, c))));
+        let take = S::div(one, S::add(one, exp::<S>(S::sub(zero, a))));
+        let new = S::sub(one, S::div(two, S::add(one, exp::<S>(S::mul(two, d)))));
+        let now = S::fma(keep, S::load(cell.add(i)), S::mul(take, new));
+        S::store(cell.add(i), now);
+        let show = S::div(one, S::add(one, exp::<S>(S::sub(zero, b))));
+        S::store(hidden.add(i), S::mul(show, S::sub(one, S::div(two, S::add(one, exp::<S>(S::mul(two, now)))))));
+        i += S::W;
+    }
+}
+dispatch!(fn lstm_raw(gates: *const f32, n: usize, cell: *mut f32, hidden: *mut f32) = lstm_v);
+/// The width is a multiple of 16.
+pub fn lstm(gates: &[f32], cell: &mut [f32], hidden: &mut [f32]) {
+    let n = cell.len();
+    assert!(n % 16 == 0 && gates.len() >= 4 * n && hidden.len() == n);
+    unsafe { lstm_raw(gates.as_ptr(), n, cell.as_mut_ptr(), hidden.as_mut_ptr()) }
+}
+
+/// The first of the largest.
+#[inline(always)]
+unsafe fn largest_v<S: Simd>(x: *const f32, n: usize) -> usize {
+    let (mut most, mut i) = (S::splat(f32::NEG_INFINITY), 0);
+    while i + S::W <= n { most = S::max(most, S::load(x.add(i))); i += S::W; }
+    let mut lanes = [f32::NEG_INFINITY; 16];
+    S::store(lanes.as_mut_ptr(), most);
+    let mut top = lanes.iter().fold(f32::NEG_INFINITY, |a, b| a.max(*b));
+    while i < n { top = top.max(*x.add(i)); i += 1; }
+    (0..n).find(|i| *x.add(*i) == top).unwrap_or(0)
+}
+dispatch!(fn largest_raw(x: *const f32, n: usize) -> usize = largest_v);
+pub fn largest(x: &[f32]) -> usize { unsafe { largest_raw(x.as_ptr(), x.len()) } }
+
 /// x *= sigmoid(gate)
 #[inline(always)]
 unsafe fn glu_v<S: Simd>(x: *mut f32, gate: *const f32, n: usize) {
@@ -231,14 +271,32 @@ impl Packed {
     pub fn new(depth: usize, columns: usize) -> Packed {
         Packed { panels: Aligned::any(columns.div_ceil(tile().1) * tile().1 * depth), depth, columns }
     }
-    /// Sets entry (d, c).
-    pub fn fill(&mut self, get: impl Fn(usize, usize) -> f32) {
+    /// Fills panel `p` from rows of `stride`: a row is a column of this (`turned`) or a depth.
+    fn fill(&self, panel: &mut [f32], p: usize, from: &[f32], stride: usize, turned: bool) {
         let width = tile().1;
-        for (p, panel) in self.panels.chunks_exact_mut(width * self.depth.max(1)).enumerate() {
-            for (d, line) in panel.chunks_exact_mut(width).enumerate() {
-                for (o, x) in line.iter_mut().enumerate() { *x = if p * width + o < self.columns { get(d, p * width + o) } else { 0.0 }; }
+        let columns = p * width..((p + 1) * width).min(self.columns);
+        if columns.len() < width { panel.fill(0.0); }
+        if turned {
+            for (o, c) in columns.enumerate() {
+                for (line, x) in panel.chunks_exact_mut(width).zip(&from[c * stride..][..self.depth]) { line[o] = *x; }
             }
+        } else {
+            for (d, line) in panel.chunks_exact_mut(width).enumerate() { line[..columns.len()].copy_from_slice(&from[d * stride..][columns.clone()]); }
         }
+    }
+
+    /// One for each head of rows of `heads` parts side by side.
+    pub fn heads(rows: usize, heads: usize, from: &[f32], turned: bool) -> Vec<Packed> {
+        let across = from.len() / rows;
+        let width = across / heads;
+        let mut all: Vec<Packed> = (0..heads).map(|_| if turned { Packed::new(width, rows) } else { Packed::new(rows, width) }).collect();
+        let (panels, size) = (all[0].columns.div_ceil(tile().1), all[0].depth * tile().1);
+        let outs: Vec<Out<f32>> = all.iter_mut().map(|p| Out::new(&mut p.panels)).collect();
+        pool().run(heads * panels, &|task| {
+            let (h, p) = (task / panels, task % panels);
+            all[h].fill(unsafe { outs[h].slice(p * size, size) }, p, &from[h * width..], across, turned);
+        });
+        all
     }
     /// out[rows][columns] = a[rows][depth] * this. `out` has rows of `stride` >= the columns rounded up to panels.
     pub fn from_left(&self, rows: usize, a: &[f32], a_stride: usize, out: &mut [f32], stride: usize) {
@@ -268,13 +326,7 @@ impl Memory {
     /// From rows of keys and values, `heads` side by side in each.
     pub fn new(length: usize, heads: usize, keys: &[f32], values: &[f32]) -> Memory {
         let width = keys.len() / length / heads;
-        let mut all: Vec<(Packed, Packed)> = (0..heads).map(|_| (Packed::new(width, length), Packed::new(length, width))).collect();
-        let out = Out::new(&mut all);
-        pool().run(heads, &|h| {
-            let (k, v) = &mut unsafe { out.slice(h, 1) }[0];
-            k.fill(|d, t| keys[(t * heads + h) * width + d]);
-            v.fill(|t, d| values[(t * heads + h) * width + d]);
-        });
+        let all = Packed::heads(length, heads, keys, true).into_iter().zip(Packed::heads(length, heads, values, false)).collect();
         Memory { heads: all, length, width }
     }
 
