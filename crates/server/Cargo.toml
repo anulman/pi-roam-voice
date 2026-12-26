@@ -7,3 +7,17 @@ description = "Pi Roam's speech server: one executable, on this machine"
 [dependencies]
 speech-engine = { path = "../engine" }
 anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+serde_json = "1"
+sha2 = "0.10"
+sherpa-onnx = "=2.0.4" # the voice activity detector
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-std", "io-util"] }
+ureq = "3"
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rand = "0.9"
+rand_distr = "0.5"

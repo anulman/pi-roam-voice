@@ -36,9 +36,10 @@ pub trait Tts: Send + Sync {
 
 pub trait Stt: Send + Sync {
     /// The text of `samples` (16 kHz mono, -1 to 1; up to about 32 s), trimmed; empty when nothing was said. The same
-    /// samples always give the same text (the server reuses a decode it made ahead). Blocking. The server calls it from
-    /// up to three threads at once: serialize inside if that is faster.
-    fn transcribe(&self, samples: &[f32]) -> Result<String>;
+    /// samples always give the same text (the server reuses a decode it made ahead). `None` soon after `stop` is set: a
+    /// decode nobody needs any more. Blocking. The server calls it from several threads at once: serialize inside if
+    /// that is faster.
+    fn transcribe(&self, samples: &[f32], stop: &AtomicBool) -> Result<Option<String>>;
 }
 
 /// The output rate of `Tts::say`.

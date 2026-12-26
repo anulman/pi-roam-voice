@@ -40,14 +40,14 @@ pub const MODELS: &[ModelFile] = &[
         url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M4.json" },
     ModelFile { path: "supertonic3/voice_styles/M5.json", size: 291469, sha256: "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2",
         url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M5.json" },
-    ModelFile { path: "parakeet/decoder.int8.onnx", size: 11845274, sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/decoder.int8.onnx" },
-    ModelFile { path: "parakeet/encoder.int8.onnx", size: 653312901, sha256: "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/encoder.int8.onnx" },
-    ModelFile { path: "parakeet/joiner.int8.onnx", size: 6355277, sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/joiner.int8.onnx" },
+    ModelFile { path: "parakeet/decoder.int8.onnx", size: 11845275, sha256: "179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/decoder.int8.onnx" },
+    ModelFile { path: "parakeet/encoder.int8.onnx", size: 652184281, sha256: "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/encoder.int8.onnx" },
+    ModelFile { path: "parakeet/joiner.int8.onnx", size: 6355277, sha256: "3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/joiner.int8.onnx" },
     ModelFile { path: "parakeet/tokens.txt", size: 93939, sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/tokens.txt" },
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/tokens.txt" },
 ];
 
 fn text(path: std::path::PathBuf) -> Option<String> {
@@ -151,15 +151,18 @@ pub fn load_stt(dir: &Path) -> Result<Box<dyn Stt>> {
     model.num_threads = 4;
     model.model_type = Some("nemo_transducer".into());
     let stt = Parakeet(OfflineRecognizer::create(&config).ok_or_else(|| anyhow!("Parakeet did not load"))?);
-    stt.transcribe(&vec![0.0; 16_000])?;
+    stt.transcribe(&vec![0.0; 16_000], &AtomicBool::new(false))?;
     Ok(Box::new(stt))
 }
 
 impl Stt for Parakeet {
-    fn transcribe(&self, samples: &[f32]) -> Result<String> {
+    fn transcribe(&self, samples: &[f32], stop: &AtomicBool) -> Result<Option<String>> {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let stream = self.0.create_stream();
         stream.accept_waveform(16_000, samples);
         self.0.decode(&stream);
-        Ok(stream.get_result().context("no result")?.text.trim().to_string())
+        Ok(Some(stream.get_result().context("no result")?.text.trim().to_string()))
     }
 }
