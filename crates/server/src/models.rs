@@ -10,13 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const VAD: ModelFile = ModelFile {
-    path: "silero_vad.onnx",
-    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
-    size: 643_854,
-    sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
-};
-
 /// Bytes asked for at once: a request that stalls loses no more than its time limit, what arrived is kept.
 const PIECE: u64 = 32 << 20;
 const PIECE_LIMIT: Duration = Duration::from_secs(600);
@@ -46,7 +39,7 @@ pub struct Models {
 impl Models {
     /// The models in `dir`: ready when every file is there whole.
     pub fn new(dir: PathBuf) -> Self {
-        Self::of(dir, speech_engine::MODELS.iter().chain([&VAD]).collect())
+        Self::of(dir, speech_engine::MODELS.iter().collect())
     }
 
     fn of(dir: PathBuf, files: Vec<&'static ModelFile>) -> Self {
@@ -60,10 +53,6 @@ impl Models {
             }
         }
         models
-    }
-
-    pub fn vad(&self) -> PathBuf {
-        self.dir.join(VAD.path)
     }
 
     pub fn ready(&self) -> bool {

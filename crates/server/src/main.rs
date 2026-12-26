@@ -11,6 +11,7 @@ mod socket;
 mod speech;
 mod stream;
 mod text;
+mod vad;
 
 use anyhow::{bail, ensure, Context, Result};
 use axum::serve::ListenerExt;

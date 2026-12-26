@@ -23,9 +23,7 @@ fn hear(samples: &[f32]) -> String {
 }
 
 fn segmenter(preroll_ms: f32) -> Segmenter {
-    let mut settings = Settings::new(&dir().join("silero_vad.onnx"));
-    settings.preroll_ms = preroll_ms;
-    Segmenter::new(settings).unwrap()
+    Segmenter::new(Settings { preroll_ms, ..Default::default() })
 }
 
 /// `text` said at 16 kHz, without the silence around it.
@@ -70,6 +68,56 @@ fn ends(events: Vec<Event>) -> Vec<Vec<f32>> {
 /// Where `part` starts in `audio`: a slice of it, no sample doubled or missing.
 fn locate(audio: &[f32], part: &[f32]) -> usize {
     audio.windows(part.len()).position(|window| window == part).expect("a contiguous slice of the input")
+}
+
+/// Recordings with what the Python service made of them (`tests/fixtures/vad.py`; `more-*` are kept out of git).
+pub fn recordings() -> Vec<(Vec<f32>, serde_json::Value)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let pcm = |name: &str| crate::listen::samples(&std::fs::read(dir.join(name)).unwrap());
+    let json = |name: &str| std::fs::read(dir.join(name)).ok().map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+    let mut all = vec![(pcm("speech.pcm"), json("speech.json").unwrap())];
+    for (index, more) in json("more.json").iter().flat_map(|more| more.as_array().unwrap()).enumerate() {
+        all.push((pcm(&format!("more-{index}.pcm")), more.clone()));
+    }
+    all
+}
+
+/// The same utterances as the Python service, from the same frame on, to the sample; and each known at its pause.
+#[test]
+fn cuts_as_the_python_service() {
+    let (mut utterances, mut known) = (0, 0);
+    for (audio, expected) in recordings() {
+        for case in expected["cases"].as_array().unwrap() {
+            let mut segmenter = segmenter(case["preroll"].as_f64().unwrap() as f32);
+            if let Some(silence) = case["silence"].as_f64() {
+                segmenter.set_silence(silence as f32);
+            }
+            let (mut events, mut found, mut ahead) = (vec![], vec![], None);
+            for (index, frame) in audio.chunks(1600).enumerate() {
+                for event in segmenter.accept(frame) {
+                    match event {
+                        Event::Start => events.push(serde_json::json!([false, index])),
+                        Event::Pause(samples) => ahead = Some(samples),
+                        Event::Resume => ahead = None,
+                        Event::End(samples) => {
+                            events.push(serde_json::json!([true, index]));
+                            found.push((samples.len(), samples.iter().map(|s| s.abs() as f64).sum::<f64>()));
+                            utterances += 1;
+                            known += usize::from(ahead.take() == Some(samples));
+                        }
+                    }
+                }
+            }
+            let name = format!("{:.0} s, pre-roll {}, silence {}", audio.len() as f32 / RATE as f32, case["preroll"], case["silence"]);
+            assert_eq!(serde_json::Value::from(events), case["events"], "{name}");
+            for ((length, sum), other) in found.iter().zip(case["utterances"].as_array().unwrap()) {
+                assert_eq!(*length as u64, other[0].as_u64().unwrap(), "{name}");
+                assert!((sum - other[1].as_f64().unwrap()).abs() < 0.01, "{name}: other samples");
+            }
+        }
+    }
+    println!("{utterances} utterances, {known} known at their pause");
+    assert!(known * 100 >= utterances * 95, "{known} of {utterances}");
 }
 
 #[test]

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex as FairMutex, Semaphore};
 
+pub const NOT_READY: &str = "the speech models are not downloaded yet";
 const GAP: f32 = 0.25; // seconds between sentences
 const DEFAULT_SPEED: f32 = 1.05;
 const WARM: Duration = Duration::from_secs(120);
@@ -60,7 +61,7 @@ pub struct Speech {
     users: AtomicUsize,
     used: Mutex<Instant>,
     idle: Duration,
-    vad: (f32, f32, f32, f32), // threshold, silence, min speech, pre-roll ms
+    vad: Settings,
 }
 
 /// Someone is connected: the models stay loaded while this lives.
@@ -90,12 +91,12 @@ impl Speech {
             users: AtomicUsize::new(0),
             used: Mutex::new(Instant::now()),
             idle: Duration::from_secs_f32(setting("VOICE_IDLE_S", 600.0).max(1.0)),
-            vad: (
-                setting("VOICE_VAD_THRESHOLD", 0.5),
-                setting("VOICE_VAD_SILENCE", 0.8),
-                setting("VOICE_VAD_MIN_SPEECH", 0.15),
-                setting("VOICE_VAD_PREROLL_MS", 750.0),
-            ),
+            vad: Settings {
+                threshold: setting("VOICE_VAD_THRESHOLD", 0.5),
+                silence: setting("VOICE_VAD_SILENCE", 0.8),
+                min_speech: setting("VOICE_VAD_MIN_SPEECH", 0.15),
+                preroll_ms: setting("VOICE_VAD_PREROLL_MS", 750.0),
+            },
         })
     }
 
@@ -104,13 +105,13 @@ impl Speech {
     }
 
     fn tts(&self) -> Result<Arc<dyn Tts>> {
-        ensure!(self.models.ready(), "the speech models are not downloaded yet");
+        ensure!(self.models.ready(), NOT_READY);
         self.touch();
         self.tts.get(|| timed("voice", || speech_engine::load_tts(&self.models.dir)))
     }
 
     fn stt(&self) -> Result<Arc<dyn Stt>> {
-        ensure!(self.models.ready(), "the speech models are not downloaded yet");
+        ensure!(self.models.ready(), NOT_READY);
         self.touch();
         self.stt.get(|| timed("recognizer", || speech_engine::load_stt(&self.models.dir)))
     }
@@ -165,12 +166,8 @@ impl Speech {
         }
     }
 
-    pub fn segmenter(&self, silence: Option<f32>) -> Result<Segmenter> {
-        ensure!(self.models.ready(), "the speech models are not downloaded yet");
-        let mut settings = Settings::new(&self.models.vad());
-        (settings.threshold, settings.silence, settings.min_speech, settings.preroll_ms) = self.vad;
-        settings.silence = silence.unwrap_or(settings.silence);
-        Segmenter::new(settings)
+    pub fn segmenter(&self, silence: Option<f32>) -> Segmenter {
+        Segmenter::new(Settings { silence: silence.unwrap_or(self.vad.silence), ..self.vad.clone() })
     }
 
     /// Says `say` into `chunks` as 16-bit PCM, sentence by sentence; ends early once `stop` is set.
