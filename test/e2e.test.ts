@@ -6,7 +6,7 @@
 // agent; a voice's sample and the voice log for a signed-in person, refused without a sign-in.
 //
 // With `BADLOGIC_VOICE_REAL=<.env file holding VOICE_TOKEN>` it also runs the round trip against the real service
-// (https://voice.mariozechner.at): the voices, a sample, a sentence spoken in the room (its audio comes back), and that
+// (https://voice.mariozechner.at, or `BADLOGIC_VOICE_REAL_URL`): the voices, a sample, a sentence spoken in the room (its audio comes back), and that
 // audio sent back as the microphone (its transcript comes back). The token is read from the file and dropped, never
 // printed.
 // roam-test: heavy (a test server with workers)
@@ -316,7 +316,7 @@ describe("the real speech service", { skip: REAL === undefined ? "BADLOGIC_VOICE
 		const env = readFileSync(REAL!, "utf8");
 		const token = /^VOICE_TOKEN=(.*)$/m.exec(env)?.[1]?.trim() ?? "";
 		assert.ok(token !== "", "VOICE_TOKEN in the file");
-		await setUp("https://voice.mariozechner.at", token);
+		await setUp(process.env.BADLOGIC_VOICE_REAL_URL ?? "https://voice.mariozechner.at", token);
 		const voices = await as(anna, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
 			return until(
