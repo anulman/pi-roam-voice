@@ -88,6 +88,10 @@ pub fn level() -> Level {
     })
 }
 
+/// Whether this processor multiplies bytes several times as fast as floats (VNNI, ARM's dot product). Without, exact
+/// products of bytes take so many steps that floats are as fast.
+pub fn fast_bytes() -> bool { matches!(level(), Level::Avx2Vnni | Level::Avx512 | Level::NeonDot) }
+
 /// `dispatch!(pub fn name(args) = generic);` where `unsafe fn generic<S: Simd>(args)` is `#[inline(always)]`.
 macro_rules! dispatch {
     ($(#[$meta:meta])* $vis:vis fn $name:ident($($arg:ident: $type:ty),* $(,)?) $(-> $out:ty)? = $generic:ident) => {

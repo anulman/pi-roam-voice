@@ -8,6 +8,12 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+/// Ends a test that was not given what it needs (environment variables), so that all can be run together.
+#[cfg(test)]
+macro_rules! needs {
+    ($($name:literal),+) => { $(if std::env::var_os($name).is_none() { println!("skipped: needs {}", $name); return; })+ };
+}
+
 mod features;
 mod matrix;
 mod models;

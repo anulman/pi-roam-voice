@@ -380,8 +380,9 @@ mod reference {
     use crate::supertonic::reference::{read, snr};
 
     #[test]
-    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (tensors of the original; see the comment above)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_REFERENCE"]
     fn matches_the_reference() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_REFERENCE");
         let start = std::time::Instant::now();
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         println!("loaded in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
@@ -432,8 +433,9 @@ mod speed {
 
     /// Times for the reference cases' audio, with a pause before each.
     #[test]
-    #[ignore = "a measurement; needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (NAME.audio: 16 kHz floats)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_REFERENCE, PI_SPEECH_MEASURE"]
     fn speed() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_REFERENCE", "PI_SPEECH_MEASURE");
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         let runs: usize = std::env::var("RUNS").ok().and_then(|x| x.parse().ok()).unwrap_or(9);
         for case in ["short", "medium", "long"] {
@@ -485,8 +487,9 @@ mod corpus {
 
     /// Writes the text of every PI_SPEECH_CLIPS/*.f32 (16 kHz floats), a line each, to PI_SPEECH_TEXTS.
     #[test]
-    #[ignore = "needs PI_SPEECH_MODELS (a model folder), PI_SPEECH_CLIPS and PI_SPEECH_TEXTS (see the comment above)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_CLIPS, PI_SPEECH_TEXTS"]
     fn corpus() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_CLIPS", "PI_SPEECH_TEXTS");
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         let mut files: Vec<_> = std::fs::read_dir(std::env::var("PI_SPEECH_CLIPS").unwrap()).unwrap().map(|f| f.unwrap().path()).collect();
         files.sort();

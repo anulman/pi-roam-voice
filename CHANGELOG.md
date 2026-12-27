@@ -7,7 +7,7 @@
 
 - The speech service on this machine: the plugin brings its own speech server and the Pi runs it, for Linux, macOS and
   Windows. Choose it in the Speech service's Settings (Where it runs); it downloads its models once (about 1.1 GB) and
-  needs no address, token or domain. An address works as before.
+  needs no address, token or domain. An address works as before. On a fast PC it starts to speak in 40 to 150 ms.
 - Agents that are Admin of Global can choose it (`badlogic__voice__speech__configure`'s `own`).
 
 - Speech service tools: the agents' tools over the speech service (`read`, `configure`, `drop`) come from a set, as Pi

@@ -29,6 +29,23 @@ program that started it, however that one ended.
   swapped out. A connection loads them again before anybody has spoken, and while someone is connected a tiny run every
   two minutes keeps them in memory.
 
+- **Its own arithmetic.** The models run on kernels of this program's own (`crates/engine`), for AVX2, AVX-VNNI,
+  AVX-512, NEON and ARM's dot product, chosen when it starts, on all cores that nobody else is using.
+- **Most of the voice in 8 bits**, where the processor multiplies bytes fast (AVX-VNNI, AVX-512 VNNI, ARM's dot product):
+  about twice as fast as at full precision and 230 MB smaller, with the same words and timing. Elsewhere full precision,
+  which is as fast or faster there. `PI_SPEECH_VOICE_PRECISION=full` or `8bit` decides it by hand.
+
+Medians on an Intel i9-13900 (8 fast and 16 slow cores), for sentences of 1.9, 6.9 and 17.5 s, over this API; sts-server
+in the same place:
+
+| | sts-server | pi-speech |
+| --- | --- | --- |
+| first audio | 264 / 727 / 1655 ms | 38 / 73 / 151 ms |
+| the whole sentence | 264 / 727 / 1656 ms | 42 / 88 / 194 ms |
+| the text, after the pause that ends an utterance | 97 / 293 / 749 ms | 0 ms |
+| both models from a cold disk | | 1.1 s |
+| memory | 1.4 GB | 0.9 GB |
+
 ## API
 
 Every request needs `Authorization: Bearer $VOICE_TOKEN`, but `GET /health`.

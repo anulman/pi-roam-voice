@@ -1,11 +1,13 @@
 //! Supertonic 3: text to 44.1 kHz speech. A duration predictor and a text encoder, five steps of a flow over the
 //! sentence's latent, and a vocoder.
 //!
-//! The arithmetic is the published ONNX graphs', with two shortcuts that change nothing: what the five steps have in
+//! At full precision the arithmetic is the published ONNX graphs'; by default the wide layers round to 8 bits where the
+//! processor is fast at that (`rounds`). Both have two shortcuts that change nothing: what the five steps have in
 //! common (keys and values of text and style) is made once, and attention to the "no text" of the unconditional half,
 //! whose values are all the same, is that value. The vocoder only looks back, so it renders the latent piece by piece.
 
-use crate::matrix::{After, Aligned, Linear};
+use crate::matrix::{After, Aligned, Linear, Product};
+use crate::simd::fast_bytes;
 use crate::nn::{no_bias, no_extra, ConvNext, Depthwise, Edges, LayerNorm, Memory, Work};
 use crate::onnx::{with_file, Model};
 use crate::pool::{pool, Out};
@@ -25,17 +27,34 @@ const FIRST: usize = 12;
 /// Chunks end where a sample of 48 kHz playback does, so that resampling each apart leaves no seam.
 const SEAM: usize = 147;
 
-fn conv1(model: &Model, name: &str, bias: bool) -> Result<Linear> { conv1_scaled(model, name, bias, None) }
-
-/// A convolution of width 1; `scale` times each output.
-fn conv1_scaled(model: &Model, name: &str, bias: bool, scale: Option<&[f32]>) -> Result<Linear> {
+/// A convolution of width 1.
+fn conv1(model: &Model, name: &str, bias: bool) -> Result<Linear> {
     let weight = model.tensor(&format!("{name}.weight"))?;
     let (outputs, inputs) = (weight.shape[0], weight.shape[1..].iter().product::<usize>());
     let weight = weight.floats()?;
-    let mut bias = if bias { Some(model.floats(&format!("{name}.bias"))?) } else { None };
-    if let (Some(scale), Some(bias)) = (scale, &mut bias) { bias.iter_mut().zip(scale).for_each(|(b, s)| *b *= s); }
+    let bias = if bias { Some(model.floats(&format!("{name}.bias"))?) } else { None };
+    Ok(Linear::new(inputs, outputs, |i, o| weight[o * inputs + i], bias.as_deref()))
+}
+
+/// Whether the wide layers (512 to 2048 and back, nearly all of the work) compute in 8 bits: the same words and timing,
+/// a sound that could not be told apart by ear, about twice as fast. PI_SPEECH_VOICE_PRECISION: `8bit`, `full`, or by
+/// what the processor does faster.
+fn rounds() -> bool {
+    match std::env::var("PI_SPEECH_VOICE_PRECISION").as_deref() {
+        Ok("8bit") => true,
+        Ok("full") => false,
+        _ => fast_bytes(),
+    }
+}
+
+/// A wide layer: a convolution of width 1 with a bias, `scale` times each output.
+fn wide(model: &Model, name: &str, scale: Option<&[f32]>) -> Result<Product> {
+    let weight = model.tensor(&format!("{name}.weight"))?;
+    let (outputs, inputs) = (weight.shape[0], weight.shape[1]);
+    let (weight, mut bias) = (weight.floats()?, model.floats(&format!("{name}.bias"))?);
+    if let Some(scale) = scale { bias.iter_mut().zip(scale).for_each(|(b, s)| *b *= s); }
     let by = |o: usize| scale.map_or(1.0, |s| s[o]);
-    Ok(Linear::new(inputs, outputs, |i, o| weight[o * inputs + i] * by(o), bias.as_deref()))
+    Ok(Product::new(rounds() && inputs * outputs >= 1 << 20, inputs, outputs, |i, o| weight[o * inputs + i] * by(o), Some(&bias)))
 }
 
 /// A product whose weights have no name of their own: found by the node that reads them.
@@ -57,8 +76,8 @@ fn convnext(model: &Model, name: &str, dilation: usize) -> Result<ConvNext> {
     Ok(ConvNext {
         depthwise: Depthwise::new(weight.shape[0], weight.shape[2], dilation, &weight.floats()?, &model.floats(&format!("{name}.dwconv{nested}.bias"))?),
         norm: norm(model, &format!("{name}.norm.norm"))?,
-        widen: conv1(model, &format!("{name}.pwconv1"), true)?,
-        narrow: conv1_scaled(model, &format!("{name}.pwconv2"), true, Some(&scale))?,
+        widen: wide(model, &format!("{name}.pwconv1"), None)?,
+        narrow: wide(model, &format!("{name}.pwconv2"), Some(&scale))?,
     })
 }
 
@@ -563,8 +582,9 @@ pub(crate) mod reference {
     fn turned(x: &[f32], channels: usize) -> Vec<f32> { let n = x.len() / channels; (0..x.len()).map(|i| x[i % channels * n + i / channels]).collect() }
 
     #[test]
-    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (tensors of the original; see the comment above)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_REFERENCE"]
     fn matches_the_reference() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_REFERENCE");
         let start = std::time::Instant::now();
         let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         println!("{} threads, {:?}; loaded in {:.0} ms", pool().threads, crate::simd::level(), start.elapsed().as_secs_f64() * 1e3);
@@ -594,7 +614,7 @@ pub(crate) mod reference {
             let pieces: Vec<f32> = last.chunks(7 * LATENT).flat_map(|piece| tts.vocoder.render(piece, &mut past).to_vec()).collect();
             let want = read(&format!("{case}.wav32"));
             println!(" dB, vocoder {:.0} dB, in pieces {:.0} dB", snr(&want, &whole), snr(&want, &pieces));
-            assert!(worst > 80.0 && snr(&want, &whole) > 80.0 && snr(&want, &pieces) > 80.0);
+            assert!(rounds() || (worst > 80.0 && snr(&want, &whole) > 80.0 && snr(&want, &pieces) > 80.0));
             let noise = read(&format!("{case}.noise"));
             let mut said = vec![];
             tts.synthesize(&ids, style, 1.05, &|_| noise.clone(), &AtomicBool::new(false), &mut |chunk| said.extend_from_slice(chunk));
@@ -603,10 +623,11 @@ pub(crate) mod reference {
     }
 
     /// Whole sentences: PI_SPEECH_CASES/cases.json lists {voice, language, speed, text}; NNN.noise and NNN.audio are what
-    /// the reference implementation started from and made.
+    /// the reference implementation started from and made. What is said here goes to PI_SPEECH_SAID, if set.
     #[test]
-    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_CASES (see the comment above)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_CASES"]
     fn says_the_cases() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_CASES");
         let dir = std::env::var("PI_SPEECH_CASES").unwrap();
         let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         let cases: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(format!("{dir}/cases.json")).unwrap()).unwrap();
@@ -620,12 +641,15 @@ pub(crate) mod reference {
             tts.synthesize(&ids, &tts.styles[voice], case["speed"].as_f64().unwrap() as f32, &|n| { assert_eq!(n, noise.len()); noise.clone() },
                            &AtomicBool::new(false), &mut |chunk| said.extend_from_slice(chunk));
             let length = said.len().min(want.len());
+            if let Ok(to) = std::env::var("PI_SPEECH_SAID") {
+                std::fs::write(format!("{to}/{i:03}.f32"), said.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            }
             all.push((snr(&want[..length], &said[..length]), said.len() as i64 - want.len() as i64, case["text"].as_str().unwrap().chars().take(30).collect::<String>()));
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         println!("{} sentences: worst {:.0} dB, middle {:.0} dB; other lengths: {:?}", all.len(), all[0].0, all[all.len() / 2].0, all.iter().filter(|x| x.1 != 0).map(|x| x.1).collect::<Vec<_>>());
         for x in &all[..5] { println!("  {:.0} dB, {} samples more: {}", x.0, x.1, x.2); }
-        assert!(all[0].0 > 50.0);
+        assert!(all.iter().all(|x| x.1 == 0) && (rounds() || all[0].0 > 50.0)); // 8 bits: another waveform of the same speech
     }
 }
 
@@ -636,8 +660,9 @@ mod speed {
 
     /// Times to the first chunk and to the end, with a pause before each as in a conversation.
     #[test]
-    #[ignore = "a measurement; needs PI_SPEECH_MODELS (a model folder)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_MEASURE"]
     fn speed() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_MEASURE");
         let tts = Supertonic::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
         println!("{} threads, {:?}", pool().threads, crate::simd::level());
         let runs: usize = std::env::var("RUNS").ok().and_then(|x| x.parse().ok()).unwrap_or(9);
@@ -669,8 +694,9 @@ mod memory {
     }
 
     #[test]
-    #[ignore = "a measurement; needs PI_SPEECH_MODELS (a model folder)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_MEASURE"]
     fn memory() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_MEASURE");
         let dir = std::env::var("PI_SPEECH_MODELS").unwrap();
         println!("before {} MB", status("VmRSS"));
         let start = std::time::Instant::now();
@@ -687,13 +713,38 @@ mod memory {
 }
 
 #[cfg(test)]
+mod lines {
+    use super::*;
+
+    /// Says each line of PI_SPEECH_LINES, {language, voice, text, seed} in JSON, into PI_SPEECH_SAID/NNNN.f32 (44.1 kHz
+    /// floats); PI_SPEECH_SEED is added to every seed. For comparing precisions by voice and language.
+    #[test]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_LINES, PI_SPEECH_SAID"]
+    fn says_lines() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_LINES", "PI_SPEECH_SAID");
+        let var = |name: &str| std::env::var(name).unwrap();
+        let tts = crate::load_tts(Path::new(&var("PI_SPEECH_MODELS"))).unwrap();
+        let more: u64 = std::env::var("PI_SPEECH_SEED").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+        for (i, line) in std::fs::read_to_string(var("PI_SPEECH_LINES")).unwrap().lines().enumerate() {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            let of = |name: &str| line[name].as_str().unwrap();
+            let mut said: Vec<u8> = vec![];
+            let sentence = Sentence { text: of("text"), voice: of("voice"), language: of("language"), speed: 1.05, seed: Some(line["seed"].as_u64().unwrap() + more) };
+            tts.say(&sentence, &AtomicBool::new(false), &mut |x| said.extend(x.iter().flat_map(|x| x.to_le_bytes()))).unwrap();
+            std::fs::write(format!("{}/{i:04}.f32", var("PI_SPEECH_SAID")), said).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
 mod together {
     use super::*;
 
     /// Speaking and hearing at once take turns on the pool: both say and hear what they do alone.
     #[test]
-    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (NAME.audio: 16 kHz floats)"]
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_REFERENCE"]
     fn speaks_while_it_hears() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_REFERENCE");
         let dir = std::env::var("PI_SPEECH_MODELS").unwrap();
         let (tts, stt) = (crate::load_tts(Path::new(&dir)).unwrap(), crate::load_stt(Path::new(&dir)).unwrap());
         let say = || {

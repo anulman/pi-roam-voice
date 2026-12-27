@@ -2,7 +2,7 @@
 
 The plugin's own speech server (`bin/pi-speech-*`, source in `speech/`) uses the models and software below. The two
 large models are not part of this package: the server downloads them from Hugging Face, unchanged, when somebody chooses
-"On this machine". It converts them only in memory.
+"On this machine". It converts them only in memory (most of the voice model to 8 bits, on processors fast at that).
 
 ## Supertonic 3: the voices
 

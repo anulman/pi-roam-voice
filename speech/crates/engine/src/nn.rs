@@ -1,6 +1,6 @@
 //! Elementwise kernels, attention and the ConvNeXt block. Sequences are row-major: one row per time step.
 
-use crate::matrix::{mul_panel_f32, tile, After, Aligned, Linear};
+use crate::matrix::{mul_panel_f32, tile, After, Aligned, Product};
 use crate::pool::{pool, Out};
 use crate::simd::{dispatch, Simd};
 use std::cell::RefCell;
@@ -214,7 +214,7 @@ fn scratch<T>(len: usize, use_it: impl FnOnce(&mut [f32]) -> T) -> T {
 }
 
 /// ConvNeXt: depthwise convolution, norm, widen, GELU, narrow, scaled, onto the input.
-pub struct ConvNext { pub depthwise: Depthwise, pub norm: LayerNorm, pub widen: Linear, pub narrow: Linear }
+pub struct ConvNext { pub depthwise: Depthwise, pub norm: LayerNorm, pub widen: Product, pub narrow: Product }
 
 /// What a depthwise convolution sees beyond a sequence's ends.
 #[derive(Clone, Copy)]
@@ -229,7 +229,7 @@ impl ConvNext {
     /// `x`: rows of `channels`, in place.
     pub fn apply(&self, rows: usize, x: &mut [f32], edges: Edges, work: &mut Work) {
         let channels = self.depthwise.channels;
-        let hidden = self.widen.outputs;
+        let hidden = self.widen.outputs();
         let Work { narrow, wide } = work;
         narrow.grow(rows * channels);
         wide.grow(rows * hidden);

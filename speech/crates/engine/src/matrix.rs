@@ -472,6 +472,93 @@ unsafe fn finish_i8_v<S: Simd>(width: usize, dots: *const i32, sums: *const i32,
 }
 dispatch!(fn finish_i8(width: usize, dots: *const i32, sums: *const i32, zero: i32, line: i32, scale: f32, bias: *const f32, out: *mut f32) = finish_i8_v);
 
+/// y = x w + bias with float weights, computed in 8 bits: the weights are rounded when loaded (a scale for each output),
+/// the inputs as they come (a scale and zero point for each row). Close to `Linear`, not the same.
+pub struct Rounded {
+    pub inputs: usize,
+    pub outputs: usize,
+    panels: Aligned<i8>,
+    sums: Aligned<i32>, // of each output's weights
+    scales: Aligned<f32>,
+    bias: Aligned<f32>,
+}
+
+#[inline(always)]
+unsafe fn finish_rounded_v<S: Simd>(width: usize, dots: *const i32, sums: *const i32, zero: i32, scale: f32, scales: *const f32, bias: *const f32, out: *mut f32) {
+    for o in 0..width { *out.add(o) = (*dots.add(o) - zero * *sums.add(o)) as f32 * (scale * *scales.add(o)) + *bias.add(o); }
+}
+dispatch!(fn finish_rounded(width: usize, dots: *const i32, sums: *const i32, zero: i32, scale: f32, scales: *const f32, bias: *const f32, out: *mut f32) = finish_rounded_v);
+
+impl Rounded {
+    pub fn new(inputs: usize, outputs: usize, weight: impl Fn(usize, usize) -> f32 + Sync, bias: Option<&[f32]>) -> Rounded {
+        let width = tile().1;
+        let (count, fours) = (outputs.div_ceil(width), inputs.div_ceil(4));
+        let (mut panels, mut sums, mut scales) = (Aligned::zeroed(count * width * fours * 4), Aligned::zeroed(count * width), Aligned::zeroed(count * width));
+        let (out, so, sc) = (Out::new(&mut panels), Out::new(&mut sums), Out::new(&mut scales));
+        pool().run(count, &|p| {
+            let (panel, sums, scales) = unsafe { (out.slice(p * width * fours * 4, width * fours * 4), so.slice(p * width, width), sc.slice(p * width, width)) };
+            for o in 0..width.min(outputs - p * width) {
+                let most = (0..inputs).map(|i| weight(i, p * width + o).abs()).fold(1e-12f32, f32::max);
+                scales[o] = most / 127.0;
+                for i in 0..inputs {
+                    let w = (weight(i, p * width + o) / scales[o]).round_ties_even() as i8;
+                    panel[(i / 4 * width + o) * 4 + i % 4] = w;
+                    sums[o] += w as i32;
+                }
+            }
+        });
+        let mut padded = Aligned::zeroed(count * width);
+        if let Some(bias) = bias { padded[..outputs].copy_from_slice(bias); }
+        Rounded { inputs, outputs, panels, sums, scales, bias: padded }
+    }
+
+    pub fn apply(&self, rows: usize, x: &[f32], y: &mut [f32], after: After) {
+        let width = tile().1;
+        let (count, fours, stride) = (self.outputs.div_ceil(width), self.inputs.div_ceil(4), self.inputs.next_multiple_of(4));
+        let (mut data, mut how) = (Aligned::<u8>::any(rows * stride + 4), Aligned::<(f32, i32)>::any(rows));
+        let (d, h) = (Out::new(&mut data), Out::new(&mut how));
+        pool().run(rows.div_ceil(8), &|t| for r in t * 8..((t + 1) * 8).min(rows) { unsafe {
+            let (row, line) = (&x[r * self.inputs..][..self.inputs], d.slice(r * stride, stride));
+            let mut ends = [0f32; 2];
+            find_range(row.as_ptr(), row.len(), ends.as_mut_ptr());
+            let (scale, zero) = quantization(ends[0], ends[1]);
+            quantize_row(row.as_ptr(), self.inputs, scale, zero, line.as_mut_ptr());
+            h.slice(r, 1)[0] = (scale, zero);
+        } });
+        let signed = matches!(level(), Level::Neon | Level::NeonDot) as i32 * 128;
+        let (rows_each, panels_each) = split(rows, count, self.inputs * width, 1 << 20);
+        let (row_tasks, panel_tasks) = (rows.div_ceil(rows_each), count.div_ceil(panels_each));
+        let out = Out::new(y);
+        pool().run(row_tasks * panel_tasks, &|task| unsafe {
+            let (from, first) = (task % row_tasks * rows_each, task / row_tasks * panels_each);
+            let (mut tile, mut values) = ([0i32; BLOCK * 32], [0f32; BLOCK * 32]);
+            for p in first..(first + panels_each).min(count) { for block in (from..(from + rows_each).min(rows)).step_by(BLOCK) {
+                let rows = BLOCK.min((from + rows_each).min(rows) - block);
+                mul_panel_i8(rows, fours, data.as_ptr().add(block * stride), stride, self.panels.as_ptr().add(p * width * fours * 4), tile.as_mut_ptr(), width);
+                for r in 0..rows {
+                    let (scale, zero) = how[block + r];
+                    finish_rounded(width, tile.as_ptr().add(r * width), self.sums.as_ptr().add(p * width), zero - signed, scale, self.scales.as_ptr().add(p * width), self.bias.as_ptr().add(p * width), values.as_mut_ptr().add(r * width));
+                }
+                let take = width.min(self.outputs - p * width);
+                finish(after, &mut values[..rows * width], width, rows, take, out.at(block * self.outputs + p * width), self.outputs);
+            } }
+        });
+    }
+}
+
+/// A float product at one of two precisions.
+pub enum Product { Full(Linear), Rounded(Rounded) }
+
+impl Product {
+    pub fn new(rounded: bool, inputs: usize, outputs: usize, weight: impl Fn(usize, usize) -> f32 + Sync, bias: Option<&[f32]>) -> Product {
+        if rounded { Product::Rounded(Rounded::new(inputs, outputs, weight, bias)) } else { Product::Full(Linear::new(inputs, outputs, weight, bias)) }
+    }
+    pub fn outputs(&self) -> usize { match self { Product::Full(p) => p.outputs, Product::Rounded(p) => p.outputs } }
+    pub fn apply(&self, rows: usize, x: &[f32], y: &mut [f32], after: After) {
+        match self { Product::Full(p) => p.apply(rows, x, y, after), Product::Rounded(p) => p.apply(rows, x, y, after) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +582,22 @@ mod tests {
                 let want = 2.0 * ((0..inputs).map(|i| x[r * inputs + i] as f64 * w[i * outputs + o] as f64).sum::<f64>() + b[o] as f64);
                 assert!((y[r * outputs + o] as f64 - want).abs() < 1e-3, "{rows}x{inputs}x{outputs}");
             } }
+        }
+    }
+
+    #[test]
+    fn rounded_product_is_close() {
+        let mut random = Random(11);
+        for (rows, inputs, outputs) in [(1, 5, 3), (13, 602, 33), (50, 512, 144)] {
+            let w: Vec<f32> = (0..inputs * outputs).map(|_| random.float()).collect();
+            let x: Vec<f32> = (0..rows * inputs).map(|_| random.float()).collect();
+            let (mut full, mut rounded) = (vec![0f32; rows * outputs], vec![0f32; rows * outputs]);
+            let bias = vec![0.5; outputs];
+            Linear::new(inputs, outputs, |i, o| w[i * outputs + o], Some(&bias)).apply(rows, &x, &mut full, After::Store);
+            Rounded::new(inputs, outputs, |i, o| w[i * outputs + o], Some(&bias)).apply(rows, &x, &mut rounded, After::Store);
+            // Each product is off by at most half a step of either side: together like a random walk.
+            let most = 4.0 * (inputs as f32).sqrt() * (1.0 / 127.0 + 2.0 / 255.0) / 2.0;
+            for (a, b) in full.iter().zip(&rounded) { assert!((a - b).abs() < most, "{rows}x{inputs}x{outputs}: {a} {b}"); }
         }
     }
 
@@ -538,8 +641,9 @@ mod speed {
 
     /// cargo test --release speed -- --ignored --nocapture
     #[test]
-    #[ignore = "a measurement"]
+    #[ignore = "needs PI_SPEECH_MEASURE"]
     fn speed() {
+        needs!("PI_SPEECH_MEASURE");
         let threads = pool().threads;
         {
             let _s = pool().session();
