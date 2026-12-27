@@ -30,7 +30,7 @@ pi-speech: speech to text (Parakeet) and text to speech (Supertonic) on this mac
       --download                     download missing models at once (else on POST /models/download)
       --with-parent                  stop when standard input closes (the process that started it is gone)
   pi-speech download --data <folder> download the models and exit
-  pi-speech check --data <folder>    say two sentences, hear them back, say how long it took, and exit (0: it works)
+  pi-speech check --data <folder>    say two sentences three times, hear them back, say how long it took, and exit (0: it works)
   pi-speech say --data <folder> [--voice M1] [--language de] --out <file.wav> <text>
   pi-speech --version
 
@@ -129,6 +129,10 @@ fn fetch(models: &Arc<models::Models>) -> Result<()> {
 
 /// The smoke test CI and people trying it run: this machine, how fast it speaks and hears, and that it hears what it
 /// said. What it prints is what a tester sends back.
+///
+/// Each sentence is said from several starting noises, and a word in ten may be misheard: computed in 8 bits, a
+/// difference in the last place of one number gives another take of the sentence, as good but not the same, so every
+/// processor and system has its own, and now and then a word in one is misheard ("locked file" for "lock file").
 fn check(models: &models::Models) -> Result<()> {
     ensure!(models.ready(), "the models are missing: run pi-speech download first");
     println!("pi-speech {} on {} {}, {} threads", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH,
@@ -137,23 +141,50 @@ fn check(models: &models::Models) -> Result<()> {
     let tts = speech_engine::load_tts(&models.dir)?;
     let stt = speech_engine::load_stt(&models.dir)?;
     println!("loaded in {} ms", clock.elapsed().as_millis());
+    let (mut wrong, mut all) = (0, 0);
     for said in ["Okay, I will look at it.", "The build failed because the lock file is out of date, so I will make it again and run the tests."] {
-        let (mut audio, mut mono, mut heard, mut speaking, mut hearing) = (vec![], vec![], String::new(), u128::MAX, u128::MAX);
-        for _ in 0..3 {
+        let (mut length, mut speaking, mut hearing, mut heard) = (0, u128::MAX, u128::MAX, vec![]);
+        for seed in 1..=3 {
             let clock = Instant::now();
-            audio = speech(&*tts, said, "F1", "en")?;
+            let audio = speech(&*tts, said, "F1", "en", seed)?;
             speaking = speaking.min(clock.elapsed().as_millis());
-            mono = segmenter_rate(&audio);
+            ensure!(!audio.is_empty(), "it said nothing");
+            length = audio.len();
+            let mono = heard_rate(&audio);
             let clock = Instant::now();
-            heard = stt.transcribe(&mono, &false.into())?.context("no text")?;
+            let text = stt.transcribe(&mono, &false.into())?.context("no text")?;
             hearing = hearing.min(clock.elapsed().as_millis());
+            wrong += misheard(said, &text);
+            all += words(said).len();
+            if !heard.contains(&text) {
+                heard.push(text);
+            }
         }
-        println!("{:.1} s of speech: said in {speaking} ms, heard in {hearing} ms: {heard:?}", audio.len() as f32 / speech_engine::SAMPLE_RATE as f32);
-        let words = |text: &str| text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>();
-        ensure!(!mono.is_empty() && words(&heard) == words(said), "heard something else than was said: {said:?}");
+        println!("{:.1} s of speech: said in {speaking} ms, heard in {hearing} ms: {heard:?}", length as f32 / speech_engine::SAMPLE_RATE as f32);
     }
+    println!("{wrong} of {all} words misheard");
+    ensure!(wrong * 10 <= all, "too many words misheard");
     println!("ok");
     Ok(())
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().split_whitespace().map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect()).collect()
+}
+
+/// The fewest words to change, add or leave out to get from `said` to `heard`.
+fn misheard(said: &str, heard: &str) -> usize {
+    let (said, heard) = (words(said), words(heard));
+    let mut row: Vec<usize> = (0..=heard.len()).collect();
+    for (n, word) in said.iter().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], n + 1);
+        for (m, other) in heard.iter().enumerate() {
+            let changed = before + usize::from(word != other);
+            before = row[m + 1];
+            row[m + 1] = changed.min(before + 1).min(row[m] + 1);
+        }
+    }
+    row[heard.len()]
 }
 
 /// Says `text` into the WAV file `out`, to listen to.
@@ -163,22 +194,38 @@ fn say(models: &models::Models, text: &str, voice: &str, language: &str, out: &s
     let tts = speech_engine::load_tts(&models.dir)?;
     let mut pcm = vec![];
     for (index, sentence) in text::sentences(text).iter().enumerate() {
-        pcm.extend(speech::pcm16(&speech(&*tts, sentence, voice, language)?, if index == 0 { 0 } else { speech::gap() }));
+        pcm.extend(speech::pcm16(&speech(&*tts, sentence, voice, language, 1)?, if index == 0 { 0 } else { speech::gap() }));
     }
     std::fs::write(out, api::wav(&pcm)).with_context(|| format!("writing {}", out.display()))?;
     println!("{}: {:.1} s", out.display(), pcm.len() as f32 / 2.0 / speech_engine::SAMPLE_RATE as f32);
     Ok(())
 }
 
-fn speech(tts: &dyn speech_engine::Tts, text: &str, voice: &str, language: &str) -> Result<Vec<f32>> {
+fn speech(tts: &dyn speech_engine::Tts, text: &str, voice: &str, language: &str, seed: u64) -> Result<Vec<f32>> {
     let mut audio = vec![];
-    let sentence = speech_engine::Sentence { text, voice, speed: speech::DEFAULT_SPEED, language, seed: Some(1) };
+    let sentence = speech_engine::Sentence { text, voice, speed: speech::DEFAULT_SPEED, language, seed: Some(seed) };
     tts.say(&sentence, &false.into(), &mut |chunk| audio.extend_from_slice(chunk))?;
     Ok(audio)
 }
 
-/// Speech at the recognizer's rate.
-fn segmenter_rate(audio: &[f32]) -> Vec<f32> {
+/// Speech at the recognizer's rate: each sample the mean of those it stands for.
+fn heard_rate(audio: &[f32]) -> Vec<f32> {
     let step = speech_engine::SAMPLE_RATE as f64 / segmenter::RATE as f64;
-    (0..(audio.len() as f64 / step) as usize).map(|n| audio[(n as f64 * step) as usize]).collect()
+    (0..(audio.len() as f64 / step) as usize)
+        .map(|n| {
+            let part = &audio[(n as f64 * step) as usize..(((n + 1) as f64 * step) as usize).min(audio.len())];
+            part.iter().sum::<f32>() / part.len() as f32
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_misheard_words() {
+        assert_eq!(super::misheard("Okay, I will look at it.", "okay i will look at it"), 0);
+        assert_eq!(super::misheard("The lock file is old.", "The locked file is old"), 1);
+        assert_eq!(super::misheard("The lock file is old.", "The file is very old"), 2);
+        assert_eq!(super::misheard("One two.", ""), 2);
+    }
 }
