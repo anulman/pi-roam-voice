@@ -74,6 +74,8 @@ export const messages = voicePlugin.messages({
 		licenceRecognizer: "Speech to text: Parakeet by NVIDIA, CC BY 4.0",
 		elsewhereHint: "For a Pi on a small machine: pi-speech, the same speech server, runs on a stronger one.",
 		elsewhereHow: "How to run it there",
+		noServer:
+			"This copy of the plugin came without a speech server for this machine. To run it here (Linux, macOS or Windows), remove the plugin and add it again from",
 		address: "Its address",
 		addressExample: "https://voice.example.com",
 		addressInvalid: "An address starts with https:// or http://",
@@ -212,6 +214,8 @@ export const messages = voicePlugin.messages({
 		elsewhereHint:
 			"Für ein Pi auf einer kleinen Maschine: pi-speech, derselbe Sprachserver, läuft auf einer stärkeren.",
 		elsewhereHow: "So läuft er dort",
+		noServer:
+			"Diese Kopie des Plugins kam ohne Sprachserver für diese Maschine. Damit er hier läuft (Linux, macOS oder Windows), entferne das Plugin und füge es neu hinzu von",
 		address: "Seine Adresse",
 		addressExample: "https://voice.example.com",
 		addressInvalid: "Eine Adresse beginnt mit https:// oder http://",

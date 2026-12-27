@@ -103,6 +103,18 @@ export const SPEECH = {
 	description: "Voice mode's speech server: where it runs, and its token set from a shell.",
 };
 
+/**
+ * The set's own make, config and switch. Pi Roam 1.12 lists them under the set's kind by `description`; later versions
+ * put them in `namespace`, the speech service's, and take `makes` too.
+ */
+const OWN_TOOLS = {
+	description: `Speech service tools: which of the tools over voice mode's speech server the agents at and below their place get.`,
+	namespace: SPEECH,
+	makes: "a speech service",
+	names: SPEECH_SWITCHES,
+	seed: "Speech service tools",
+};
+
 /** badlogic__voice__speech__read: where it runs, the address and whether a token is set. */
 function readTool() {
 	return defineTool({
@@ -179,13 +191,7 @@ function dropTool() {
 export default defineFacet((host, self) => {
 	self.contribute(HarnessPlugins, [voiceExtension]);
 	switchedTools(self, SpeechToolsKind, [readTool(), configureTool(), dropTool()], SPEECH);
-	// The set's own make, config and switch, in the same namespace: no line more in every request.
-	switchesTools(self, SpeechToolsKind, {
-		namespace: SPEECH,
-		makes: "a speech service",
-		names: SPEECH_SWITCHES,
-		seed: "Speech service tools",
-	});
+	switchesTools(self, SpeechToolsKind, OWN_TOOLS);
 	host.serve(
 		VoiceMode,
 		({ conversation }, principal, _admitted, self) => {

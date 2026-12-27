@@ -39,6 +39,10 @@ export const SETTINGS_READ = ["url", "tokenSet", "own", "asked", "ownProgress"] 
 /** What the part reads of the service: its voices and version, or why it can't be used. */
 const SERVICE_READ = ["voices", "failure", "version"] as const;
 
+/** The address that installs the plugin with its speech server, and what it says of installing. */
+const RELEASE = "https://github.com/badlogic/pi-roam-voice@release";
+const README = "https://github.com/badlogic/pi-roam-voice#install";
+
 /** How to run pi-speech on another machine. */
 const ELSEWHERE = "https://github.com/badlogic/pi-roam-voice/blob/main/speech/README.md#on-another-machine";
 
@@ -224,6 +228,11 @@ function Elsewhere({ held, readOnly }: Props) {
 				/>
 			)}
 			{url === "" || !tokenSet ? null : <ServerRow />}
+			{held.data.ownProgress.supported ? null : (
+				<RowNote data={{ "data-speech-no-server": "" }}>
+					{t("noServer")} <NoteLink href={README}>{RELEASE}</NoteLink>
+				</RowNote>
+			)}
 		</>
 	);
 }

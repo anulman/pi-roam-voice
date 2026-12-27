@@ -26,25 +26,24 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 
 ## Install
 
-Needs Pi Roam 1.13 or newer. Into a running Pi: **Add plugin** on the Plugins page with this repository's address
-(`https://github.com/badlogic/pi-roam-voice@release`), or from a terminal on the Pi's machine:
+Needs Pi Roam 1.12 or newer. On the Plugins page: **Add plugin**, with this address:
+
+```text
+https://github.com/badlogic/pi-roam-voice@release
+```
+
+Or from a terminal on the Pi's machine:
 
 ```sh
 pi-roam plugin install https://github.com/badlogic/pi-roam-voice@release
 ```
 
-The `release` branch is the plugin with its speech server for every system, made by CI at each release. **It appears with
-the next release; until then install without `@release`.** That is `main`, the source: without the executables, so there
-the speech server can only run on another machine, until you build one (`speech/README.md`).
+**The `@release` matters.** That branch is the plugin with its speech server for Linux, macOS and Windows (x64 and ARM64),
+made by CI at each release. Without it you get `main`, the source: it installs, but it has no speech server for your
+machine, so voice mode needs one on another machine (below), or one you build (`speech/README.md`). Installed without it?
+Remove the plugin and add it again with `@release`; its settings stay.
 
-The plugin has no runtime dependencies (Pi Roam, React and Elanor are the running Pi's). Its `devDependencies` point
-at a local release of Pi Roam (`file:` tarballs on the author's machine), for checking and testing only. To develop it
-elsewhere, make a local release from a Pi Roam checkout and point the `file:` paths (in `devDependencies` and
-`overrides`) at its tarballs; Pi Roam's `docs/writing-plugins.md` ("Before Pi Roam is on npm") shows the command:
-
-```sh
-npm run release:roam:local -- --out ~/pi-roam-release --skip-test   # in the Pi Roam checkout
-```
+The plugin has no runtime dependencies: Pi Roam, React and Elanor are the running Pi's.
 
 ## The speech server
 
@@ -181,12 +180,14 @@ npm install --ignore-scripts
 npm run format
 npm run check
 npm test
-npm run test:page
 speech/scripts/cross.sh   # the speech server for every system into bin/ (needs Rust and zig)
 npm run package -- /tmp/voice   # the plugin as it is installed
 # the round trip through the bridge against a real pi-speech (the token read from the file, never printed):
 BADLOGIC_VOICE_REAL_URL=http://127.0.0.1:8000 BADLOGIC_VOICE_REAL=<file with VOICE_TOKEN=...> node --import @earendil-works/pi-roam/v1/testing/register --test test/e2e.test.ts
 ```
+
+The page's tests (`test/voice-button.test.tsx`) were written for a test helper that Pi Roam 1.12 no longer has
+(`v1/testing/page`); until they are ported they don't run.
 
 ## License
 

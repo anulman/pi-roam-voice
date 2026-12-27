@@ -1,4 +1,4 @@
-## [Unreleased]
+## [0.2.0]
 
 ### Added
 
@@ -24,7 +24,7 @@
   run `pi-speech` there.
 - Its voices are Supertonic's. A saved Kokoro or Pocket voice falls back to the default voice.
 - Installed from the `release` branch, which carries the speech server for every system.
-- Needs Pi Roam 1.13. The tools' names stay; in a closed place (Inherit things off) agents no longer have them until
+- Needs Pi Roam 1.12. The tools' names stay; in a closed place (Inherit things off) agents no longer have them until
   somebody lets the set in there.
 - An agent disables the Speech service at a place only as Admin. People notice nothing.
 

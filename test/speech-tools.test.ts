@@ -1,5 +1,5 @@
 // The speech service tools (`contract.ts`): the set a session's agents get the tools over the speech service from, on a
-// faux model (`testHarness`). The seeded one gives every tool under its old name, in one line of every request; one
+// faux model (`testHarness`). The seeded one gives every tool under its old name, in a line of every request; one
 // switched off is gone; in a closed place none is there, and one put there brings them back.
 
 import assert from "node:assert/strict";
@@ -88,6 +88,11 @@ async function toolsNow(): Promise<unknown> {
 	).names;
 }
 
+/** The tools over the speech service alone: Pi Roam 1.12 gives the set's own (`OWN`) in a closed place too. */
+async function speechTools(): Promise<string[]> {
+	return ((await toolsNow()) as string[]).filter((name) => !OWN.includes(name));
+}
+
 /** Runs `fn` as the machine's owner. */
 async function asOwner<T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>): Promise<T> {
 	return (await t.client(await machineOwner(t, context), context)).root(fn, context);
@@ -110,8 +115,10 @@ describe("the speech service tools", () => {
 			.get("codemode")!
 			.split("\n")
 			.filter((line) => line.includes("badlogic__voice__"));
-		assert.equal(lines.length, 1, lines.join("\n"));
-		assert.ok(lines[0]!.includes(SPEECH.description), lines[0]);
+		assert.ok(
+			lines.some((line) => line.includes(SPEECH.description)),
+			lines.join("\n"),
+		);
 	});
 
 	it("lack a tool switched off, and only that one", async () => {
@@ -140,7 +147,7 @@ describe("the speech service tools", () => {
 				if (!kind.startsWith("badlogic.")) await here.hideThing!({ thing, shown: true }, ctx);
 		});
 		await holds(0);
-		assert.deepEqual(await toolsNow(), []);
+		assert.deepEqual(await speechTools(), []);
 		await store.make(
 			{
 				workspace: h.workspace,
@@ -152,6 +159,6 @@ describe("the speech service tools", () => {
 			context,
 		);
 		await holds(1);
-		assert.deepEqual(await toolsNow(), ["badlogic__voice__speech__read"]);
+		assert.deepEqual(await speechTools(), ["badlogic__voice__speech__read"]);
 	});
 });
