@@ -7,6 +7,8 @@ mod rooms;
 mod segmenter;
 #[cfg(test)]
 mod segmenter_tests;
+#[cfg(test)]
+mod voicelike;
 mod socket;
 mod speech;
 mod stream;

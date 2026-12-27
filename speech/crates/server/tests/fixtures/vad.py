@@ -1,4 +1,6 @@
-"""Writes the detector's weights and what the Python service made of a recording, in its image:
+"""Writes the detector's weights and what the Python service made of the computed sound (src/voicelike.rs), in the
+service's image with the package onnx added:
+VOICELIKE=$PWD/crates/server/tests/fixtures/voicelike.pcm cargo test --release -p pi-speech voicelike -- --ignored
 docker run --rm -v $PWD/crates/server:/s -v <folder of extra .npy recordings>:/more:ro <image> python /s/tests/fixtures/vad.py
 """
 import json, os, sys
@@ -11,15 +13,10 @@ with open("/s/assets/silero.bin", "wb") as f:
     for w in graph.initializer:
         f.write(numpy_helper.to_array(w).astype("<f4").tobytes())
 print({w.name: list(w.dims) for w in graph.initializer})
-from engines import Supertonic
 from segmenter import Segmenter
-from test_segmenter import config, resample
-np.random.seed(3); rng = np.random.default_rng(3)
-tts = Supertonic()
-say = lambda t, v: resample(tts.sentence(t, v, 1.05, "en"), tts.sample_rate)
-parts = [np.zeros(8000), say("Okay.", "F1") * .05, say("Open the settings page.", "M1"), np.zeros(5000), say("Wait, use the other one.", "F3"), np.zeros(15000), rng.normal(0, .02, 9000), say("No.", "M4") * .4, np.zeros(20000)]
-audio = np.concatenate(parts); audio = audio + rng.normal(0, .0008, len(audio))
-pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2"); pcm.tofile("/s/tests/fixtures/speech.pcm")
+from test_segmenter import config
+rng = np.random.default_rng(3)
+pcm = np.fromfile("/s/tests/fixtures/voicelike.pcm", "<i2")
 session = ort.InferenceSession(M)
 def probabilities(x):
     h = c = np.zeros((2, 1, 64), np.float32); out = []
@@ -39,7 +36,7 @@ def segments(x, preroll, silence, change=None):
 def cases(x):
     return [segments(x, p, s) for p in (0, 100, 750) for s in (None, .3, .55, 1.3)]
 x = pcm.astype(np.float32) / 32768
-json.dump({"probabilities": probabilities(x), "cases": cases(x)}, open("/s/tests/fixtures/speech.json", "w"))
+json.dump({"probabilities": probabilities(x), "cases": cases(x)}, open("/s/tests/fixtures/voicelike.json", "w"))
 print(len(x) / 16000, "s", [c["utterances"] for c in cases(x)][:4])
 if os.path.isdir("/more"):  # not kept in the repository: a longer comparison
     # Every recording again in one stream, twice over 30 s without a pause (the detector's limit), and noise alone.

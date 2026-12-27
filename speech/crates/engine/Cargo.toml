@@ -2,6 +2,7 @@
 name = "speech-engine"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Text to speech (Supertonic 3) and speech to text (Parakeet TDT 0.6B v3) behind one small interface"
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "pi-speech"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Pi Roam's speech server: one executable, on this machine"
 
 [dependencies]

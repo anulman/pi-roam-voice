@@ -2,6 +2,8 @@
 
 ### Added
 
+- The MIT licence.
+
 - `THIRD-PARTY-NOTICES.md`: the licences of the voices (Supertonic 3, OpenRAIL-M, whose use restrictions bind whoever
   uses them), the recognizer (Parakeet, CC BY 4.0) and the libraries.
 

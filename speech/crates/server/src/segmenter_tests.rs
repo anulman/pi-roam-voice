@@ -70,16 +70,26 @@ fn locate(audio: &[f32], part: &[f32]) -> usize {
     audio.windows(part.len()).position(|window| window == part).expect("a contiguous slice of the input")
 }
 
-/// Recordings with what the Python service made of them (`tests/fixtures/vad.py`; `more-*` are kept out of git).
+/// Sound with what the Python service made of it (`tests/fixtures/vad.py`): computed here, and any recordings beside it
+/// (`more-*`, kept out of git).
 pub fn recordings() -> Vec<(Vec<f32>, serde_json::Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let pcm = |name: &str| crate::listen::samples(&std::fs::read(dir.join(name)).unwrap());
     let json = |name: &str| std::fs::read(dir.join(name)).ok().map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
-    let mut all = vec![(pcm("speech.pcm"), json("speech.json").unwrap())];
+    let scene = crate::voicelike::scene().iter().map(|sample| *sample as f32 / 32768.0).collect();
+    let mut all = vec![(scene, json("voicelike.json").unwrap())];
     for (index, more) in json("more.json").iter().flat_map(|more| more.as_array().unwrap()).enumerate() {
         all.push((pcm(&format!("more-{index}.pcm")), more.clone()));
     }
     all
+}
+
+/// `VOICELIKE=<file>`: writes the computed sound for `tests/fixtures/vad.py`.
+#[test]
+#[ignore = "writes a file"]
+fn write_voicelike() {
+    let Ok(file) = std::env::var("VOICELIKE") else { return };
+    std::fs::write(file, crate::voicelike::scene().iter().flat_map(|sample| sample.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
 }
 
 /// The same utterances as the Python service, from the same frame on, to the sample; and each known at its pause.

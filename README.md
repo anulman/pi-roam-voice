@@ -177,3 +177,8 @@ npm run package -- /tmp/voice   # the plugin as it is installed
 # the round trip through the bridge against the real speech service (the token read from the file, never printed):
 BADLOGIC_VOICE_REAL=~/voice.mariozechner.at/.env node --import @earendil-works/pi-roam/v1/testing/register --test test/e2e.test.ts
 ```
+
+## License
+
+[MIT](LICENSE). The voices, the recognizer and the libraries of its own speech server keep their licences:
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
