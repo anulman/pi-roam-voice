@@ -60,7 +60,7 @@ jobs:
       # ring's assembly for Windows on ARM needs clang.
       - name: Find clang
         if: matrix.name == 'windows-arm64'
-        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+        run: printf '%s\n' 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
 
       - name: Test
         run: cargo test --release --locked --target ${{ matrix.target }}
@@ -88,9 +88,9 @@ jobs:
           key: speech-models-${{ hashFiles('speech/crates/engine/src/models.rs') }}
           enableCrossOsArchive: true
       - name: Download the models
-        run: ../bin/$FILE download --data models
+        run: ../bin/"$FILE" download --data models
       - name: Say something and hear it
-        run: ../bin/$FILE check --data models
+        run: ../bin/"$FILE" check --data models
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.1'
