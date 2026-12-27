@@ -17,11 +17,19 @@ import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns, type StandIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
-import { type OwnProgress, type ServiceFailure, VoiceMode, VoiceService, type Voices } from "../contract.ts";
+import {
+	type OwnProgress,
+	type ServiceFailure,
+	type Setup,
+	VoiceMode,
+	VoiceService,
+	type Voices,
+} from "../contract.ts";
 import { voicesOf } from "../speech.ts";
 import { SpeechSettings } from "../speech-settings.tsx";
-import { VoiceButton, VoiceStatus } from "../voice-button.tsx";
+import { forgetAll, VoiceButton, VoiceStatus } from "../voice-button.tsx";
 import { VoiceSection } from "../voice-settings.tsx";
+import { tapOf } from "../voice-setup.tsx";
 import { FAKE_VOICES } from "./fake-speech.ts";
 
 const pi = ids.workspace("pi");
@@ -32,13 +40,30 @@ const VOICES = voicesOf(FAKE_VOICES) as Voices;
 
 let page: PageStandIns | undefined;
 afterEach(async () => {
+	forgetAll();
 	await page?.close(context);
 	page = undefined;
 });
 
-/** The speech service as the server would serve it: set up or not, its voices. */
-function service(configured: boolean, failed: ServiceFailure | null = null): StandIn {
+const setupAt = (state: Setup["state"], change: Partial<Setup> = {}): Setup => ({
+	state,
+	percent: 0,
+	total: 0,
+	problem: null,
+	...change,
+});
+
+/** The speech service as the server would serve it: set up or not, its voices; `setup` and `manage` as given. */
+function service(
+	configured: boolean,
+	failed: ServiceFailure | null = null,
+	{
+		setup = standInValue<JsonValue>(setupAt(configured ? "ready" : "elsewhere") as unknown as JsonValue),
+		manage = true,
+	}: { setup?: ReturnType<typeof standInValue<JsonValue>>; manage?: boolean } = {},
+): StandIn {
 	const on = standInValue(configured);
+	const may = standInValue(manage);
 	const voices = standInValue<JsonValue>(configured && failed === null ? (VOICES as unknown as JsonValue) : null);
 	const failure = standInValue<JsonValue>(failed as unknown as JsonValue);
 	const version = standInValue<JsonValue>(failed === null ? "0.2.0" : null);
@@ -51,6 +76,9 @@ function service(configured: boolean, failed: ServiceFailure | null = null): Sta
 					voices: voices.watch(self) as never,
 					failure: failure.watch(self) as never,
 					version: version.watch(self) as never,
+					setup: setup.watch(self) as never,
+					manage: may.watch(self),
+					setUp: (ctx) => calls.answer({ contract: VoiceService.name, params, method: "setUp", args: null }, ctx),
 					refresh: (ctx) =>
 						calls.answer({ contract: VoiceService.name, params, method: "refresh", args: null }, ctx),
 					roomUrl: (args, ctx) =>
@@ -118,6 +146,9 @@ function Composer() {
 	);
 }
 
+/** The microphone the next page opened has (none: jsdom has none). */
+let devices: object | undefined;
+
 async function open(serve: readonly StandIn[]): Promise<PageStandIns> {
 	page = await pageStandIns(
 		{
@@ -128,6 +159,7 @@ async function open(serve: readonly StandIn[]): Promise<PageStandIns> {
 		},
 		context,
 	);
+	if (devices !== undefined) Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: devices });
 	return page;
 }
 
@@ -156,7 +188,7 @@ it("shows nothing for a reader who may only read the conversation", async () => 
 	assert.equal(document.querySelector("[data-voice-button]"), null);
 });
 
-it("shows nothing while the speech service isn't set up", async () => {
+it("shows nothing while the speech service needs an address elsewhere", async () => {
 	const p = await open([service(false), worker(["read", "send", "stop"])]);
 	p.render(<VoiceSection />);
 	await p.screen.findByText(/needs its speech server/);
@@ -223,8 +255,9 @@ it("offers to set this machine up first: what it downloads and the voices' licen
 	assert.match(licence.getAttribute("href") ?? "", /3cadd1ee6394adea1bd021217a0e650ede09a323\/LICENSE$/);
 	assert.equal(document.querySelector("[data-speech-address]"), null);
 	assert.deepEqual(calls, []);
-	await p.user.click(await p.screen.findByRole("button", { name: "Download 1.1 GB and start" }));
-	await waitFor(() => assert.deepEqual(calls, [{ own: true }]));
+	await p.user.click(await p.screen.findByRole("button", { name: "Accept and download 1.1 GB" }));
+	await waitFor(() => assert.ok(p.log.calls.some((call) => call.method === "setUp")));
+	assert.deepEqual(calls, [], "the choice of the place alone accepts nothing");
 });
 
 it("says how far this machine's speech server is, then what runs", async () => {
@@ -269,4 +302,143 @@ it("says plainly when what answers there is not this server, or too old", async 
 	const section = await open([service(false, { kind: "other", detail: "" })]);
 	section.render(<VoiceSection />);
 	await section.screen.findByText(/^This is not pi-speech/);
+});
+
+/** A microphone for the page, or one refused; answers how to take it back and how often it was asked for. */
+function microphone(given: boolean) {
+	const asked = { times: 0 };
+	devices = {
+		getUserMedia: async () => {
+			asked.times++;
+			if (!given) throw new DOMException("no", "NotAllowedError");
+			return { getTracks: () => [{ stop: () => {} }], getAudioTracks: () => [] };
+		},
+		enumerateDevices: async () => [],
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	};
+	return {
+		asked,
+		restore: () => {
+			devices = undefined;
+		},
+	};
+}
+
+const value = (setup: Setup) => setup as unknown as JsonValue;
+const line = () => document.querySelector("[data-voice-line]")?.textContent ?? "";
+const sheet = () => document.querySelector("[data-voice-setup]")?.getAttribute("data-voice-setup");
+
+it("asks at the first tap: Not now changes nothing; accepting downloads, and voice mode starts by itself once ready", async () => {
+	const mic = microphone(true);
+	try {
+		const setup = standInValue<JsonValue>(value(setupAt("unasked")));
+		const p = await open([service(false, null, { setup }), worker(["read", "send", "stop"])]);
+		p.render(<Composer />);
+		await p.user.click(await p.screen.findByRole("button", { name: "Turn voice mode on" }));
+		await p.screen.findByText(/1\.1 GB, downloaded once/);
+		await p.screen.findByText(/medical advice/);
+		const licence = await p.screen.findByRole("link", { name: "Read the licence" });
+		assert.match(licence.getAttribute("href") ?? "", /LICENSE$/);
+		await p.user.click(await p.screen.findByRole("button", { name: "Not now" }));
+		await waitFor(() => assert.equal(sheet(), undefined));
+		const setUps = () => p.log.calls.filter((call) => call.method === "setUp").length;
+		assert.deepEqual([setUps(), mic.asked.times, line()], [0, 0, ""]);
+
+		await p.user.click(await p.screen.findByRole("button", { name: "Turn voice mode on" }));
+		await p.user.click(await p.screen.findByRole("button", { name: "Accept and download" }));
+		await waitFor(() => assert.deepEqual([setUps(), mic.asked.times], [1, 1]));
+		setup.set(value(setupAt("downloading", { percent: 34, total: 1070e6 })));
+		await p.screen.findByText("34% of 1.1 GB downloaded");
+		await waitFor(() => assert.equal(line(), "Downloading voice… 34%"));
+		await p.user.click(await p.screen.findByRole("button", { name: "OK" }));
+		await waitFor(() => assert.equal(sheet(), undefined));
+		assert.equal(line(), "Downloading voice… 34%", "it goes on with the sheet closed");
+		setup.set(value(setupAt("ready")));
+		// Voice mode opened the microphone for itself (what follows needs audio, which jsdom has none of).
+		await waitFor(() => assert.equal(mic.asked.times, 2));
+		assert.equal(setUps(), 1);
+	} finally {
+		mic.restore();
+	}
+});
+
+it("waits for a download begun elsewhere at a tap; taken back, it doesn't start by itself", async () => {
+	const mic = microphone(true);
+	try {
+		const setup = standInValue<JsonValue>(value(setupAt("downloading", { percent: 5, total: 1070e6 })));
+		const p = await open([service(false, null, { setup, manage: false }), worker(["read", "send", "stop"])]);
+		p.render(<Composer />);
+		const button = await p.screen.findByRole("button", { name: "Downloading voice… 5%" });
+		assert.equal(line(), "", "nobody here waits for it yet");
+		await p.user.click(button);
+		await p.screen.findByText(/starts listening here by itself/);
+		assert.equal(p.log.calls.filter((call) => call.method === "setUp").length, 0);
+		await p.user.click(await p.screen.findByRole("button", { name: "Don't start by itself" }));
+		await waitFor(() => assert.deepEqual([sheet(), line()], [undefined, ""]));
+		setup.set(value(setupAt("ready")));
+		await p.screen.findByRole("button", { name: "Turn voice mode on" });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.equal(mic.asked.times, 1, "only the tap asked for the microphone");
+	} finally {
+		mic.restore();
+	}
+});
+
+it("says at once when the microphone is refused, while the download goes on", async () => {
+	const mic = microphone(false);
+	try {
+		const setup = standInValue<JsonValue>(value(setupAt("downloading", { percent: 5, total: 1070e6 })));
+		const p = await open([service(false, null, { setup }), worker(["read", "send", "stop"])]);
+		p.render(<Composer />);
+		await p.user.click(await p.screen.findByRole("button", { name: "Downloading voice… 5%" }));
+		await waitFor(() => assert.match(line(), /microphone is not allowed/));
+		assert.ok(document.querySelector("[data-voice-setup-forget]") === null);
+	} finally {
+		mic.restore();
+	}
+});
+
+it("says a failure and tries again; one who can't manage it reads who can", async () => {
+	const mic = microphone(true);
+	try {
+		const setup = standInValue<JsonValue>(value(setupAt("failed", { problem: "no space left" })));
+		const p = await open([service(false, null, { setup }), worker(["read", "send", "stop"])]);
+		p.render(<Composer />);
+		await p.user.click(await p.screen.findByRole("button", { name: "Voice mode couldn't be set up" }));
+		await p.screen.findByText("no space left");
+		await p.user.click(await p.screen.findByRole("button", { name: "Try again" }));
+		await waitFor(() => assert.ok(p.log.calls.some((call) => call.method === "setUp")));
+		await page?.close(context);
+
+		const unasked = standInValue<JsonValue>(value(setupAt("unasked")));
+		const reader = await open([
+			service(false, null, { setup: unasked, manage: false }),
+			worker(["read", "send", "stop"]),
+		]);
+		reader.render(<Composer />);
+		await reader.user.click(await reader.screen.findByRole("button", { name: "Turn voice mode on" }));
+		await reader.screen.findByText(/An admin of this Pi can do it/);
+		assert.ok(document.querySelector("[data-voice-setup-accept]") === null);
+	} finally {
+		mic.restore();
+	}
+});
+
+it("knows what a tap does", () => {
+	assert.deepEqual(
+		(["ready", "unasked", "failed", "downloading", "starting", "elsewhere", undefined] as const).map((state) => [
+			tapOf(state, false),
+			tapOf(state, true),
+		]),
+		[
+			["toggle", "toggle"],
+			["ask", "ask"],
+			["ask", "ask"],
+			["wait", "wait"],
+			["wait-quietly", "forget"],
+			["none", "none"],
+			["none", "none"],
+		],
+	);
 });

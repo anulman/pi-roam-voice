@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { AutosaveRow } from "./autosave-row.tsx";
 import { type OwnProgress, type SpeechKind, VoiceService } from "./contract.ts";
+import { RECOGNIZER, VOICES_LICENCE } from "./licences.ts";
 import { messages } from "./messages.ts";
 import { useFailureText } from "./speech-failure.tsx";
 
@@ -38,12 +39,8 @@ const SERVICE_READ = ["voices", "failure", "version"] as const;
 /** How to run pi-speech on another machine. */
 const ELSEWHERE = "https://github.com/badlogic/pi-roam-voice/blob/main/speech/README.md#on-another-machine";
 
-/** The voices' licence, of the very files the server downloads. */
-const VOICES_LICENCE =
-	"https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE";
-
-/** The recognizer, whose licence asks for its name and maker. */
-const RECOGNIZER = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
+/** The service, for what it can do. */
+const NO_READ = [] as const;
 
 /** The service's one object. */
 const NO_PARAMS = {};
@@ -99,7 +96,9 @@ function Here({ held, readOnly }: Props) {
 	const { t } = useMessages(messages);
 	const manage = readOnly ? undefined : held.can.manage;
 	const { asked, ownProgress } = held.data;
-	const action = useAction(manage);
+	const service = useHeld(VoiceService, NO_PARAMS, NO_READ);
+	const voice = service.kind === "ready" ? service.held : undefined;
+	const action = useAction(voice);
 	const state = useOwnState(ownProgress);
 	if (asked)
 		return (
@@ -117,12 +116,12 @@ function Here({ held, readOnly }: Props) {
 		<>
 			<ValueRow data={{ "data-speech-own": "unasked" }} label={t("ownState")} value={t("ownUnasked")} />
 			<RowNote>{t("setUpHint")}</RowNote>
-			{manage === undefined ? null : (
+			{manage === undefined || voice === undefined ? null : (
 				<ActionRow
 					data={{ "data-speech-set-up": "" }}
 					disabled={action.pending}
 					label={t("setUp")}
-					onChoose={() => void action.overlap((ctx) => manage.setOwn({ own: true }, ctx))}
+					onChoose={() => void action.overlap((ctx) => voice.plain.setUp(ctx))}
 				/>
 			)}
 			<ErrorLine text={action.error} />

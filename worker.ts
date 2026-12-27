@@ -140,7 +140,7 @@ function readTool() {
 function configureTool() {
 	return defineTool({
 		name: agentTool(SpeechKind.name, "configure"),
-		description: `Sets where voice mode's speech server runs (${SPEECH_FROM}): \`own: true\` on the Pi's own machine (it starts, and downloads its models once, 1.1 GB: ask the person first), \`own: false\` on another one, where someone runs pi-speech, with \`url\` its address, as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
+		description: `Sets where voice mode's speech server runs (${SPEECH_FROM}): \`own: true\` on the Pi's own machine (it starts, once a person has accepted the voices' licence and the download of 1.1 GB: by tapping the microphone in a session, or in these Settings; you can't accept it for them), \`own: false\` on another one, where someone runs pi-speech, with \`url\` its address, as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
 		parameters: obj({ speech: SpeechId, own: opt(bool()), url: opt(SpeechUrl) }),
 		structuredOutputSchema: obj({}),
 		execute: async ({ speech, own, url }, _api, context) =>

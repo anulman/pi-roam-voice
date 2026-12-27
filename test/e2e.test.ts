@@ -41,7 +41,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechKind, VoiceService } from "../contract.ts";
-import { VoiceStore } from "../store.ts";
+import { LICENCE, VoiceStore } from "../store.ts";
 import { FAKE_WAV, type FakeSpeech, fakeSpeech, OURS, READY } from "./fake-speech.ts";
 import { pluginCopy, withFakeServer } from "./plugin-copy.ts";
 
@@ -180,7 +180,9 @@ describe("a fresh install", () => {
 			await until(ref.own!, (own) => own, within("this machine", ctx));
 			assert.deepEqual([ref.asked!.value, ref.ownProgress!.value.phase, ref.url!.value], [false, "off", ""]);
 			const service = await ctx.get(VoiceService, {});
-			assert.deepEqual([service.configured.value, service.failure.value], [false, null], "no microphone yet");
+			assert.deepEqual([service.configured.value, service.failure.value], [false, null], "it can't be used yet");
+			await until(service.setup, ({ state }) => state === "unasked", within("nobody set it up", ctx));
+			await until(service.manage, (may) => may, within("its admin may", ctx));
 		});
 	});
 });
@@ -341,11 +343,14 @@ describe("the speech service run on this machine", () => {
 		as(anna, async (ctx) => fn(await held(ctx), ctx));
 	const held = (ctx: Ctx<PiRoamPrincipal>) => ctx.get(SpeechKind.contract, { workspace: pi, thing: speech as never });
 
-	it("is started by its admin, serves voice mode without an address or a token, and stops for the address", async () => {
+	it("is started once its admin accepts the licence, serves voice mode without an address or a token, and stops for the address", async () => {
 		await asAdmin(async (ref, ctx) => {
 			const progress = await until(ref.ownProgress!, (now) => now.supported, within("its state", ctx));
 			assert.equal(progress.phase, "off", "nothing runs until somebody asks for it");
 			await ref.setOwn!({ own: true }, ctx);
+			await until(ref.own!, (own) => own, within("this machine", ctx));
+			assert.equal(ref.asked!.value, false, "its licence isn't accepted yet");
+			await (await ctx.get(VoiceService, {})).setUp(ctx);
 			await until(ref.ownProgress!, (now) => now.phase === "ready", within("it runs", ctx));
 			assert.equal(await until(ref.own!, (own) => own, within("own", ctx)), true);
 			assert.equal(ref.asked!.value, true);
@@ -356,11 +361,23 @@ describe("the speech service run on this machine", () => {
 			assert.equal(service.configured.value, true);
 			const ref = await ctx.get(SpeechKind.contract, { workspace: place, thing: speech as never });
 			assert.equal(ref.setOwn, undefined, "a Viewer changes nothing");
+			assert.deepEqual([service.setup.value.state, service.manage.value], ["ready", false]);
+			await assert.rejects(service.setUp(ctx), /needs Manage on the speech service/);
 		});
 		await asAdmin(async (ref, ctx) => {
 			await ref.setOwn!({ own: false }, ctx);
 			await until(ref.ownProgress!, (now) => now.phase === "off", within("it stopped", ctx));
+			// Back here: accepted once, it isn't asked again.
+			await ref.setOwn!({ own: true }, ctx);
+			await until(ref.ownProgress!, (now) => now.phase === "ready", within("it runs again", ctx));
+			await ref.setOwn!({ own: false }, ctx);
+			await until(ref.ownProgress!, (now) => now.phase === "off", within("it stopped again", ctx));
 		});
+		const kept = await t.host.root(
+			async (ctx) => (await (await ctx.get(VoiceStore, {})).setups.all.page({}, 1, ctx)).items[0],
+			context,
+		);
+		assert.deepEqual([kept?.licence, kept?.by, kept?.here], [LICENCE, anna.person, false]);
 		await as(leo, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
 			await until(service.voices, (voices) => voices?.voices.length === 2, within("the address's voices", ctx));

@@ -17,7 +17,41 @@ export const messages = voicePlugin.messages({
 		ownDownloading: (percent: number, gigabytes: string) => `Downloading: ${percent} % of ${gigabytes} GB`,
 		ownReady: "Running",
 		ownFailed: "Failed; trying again",
-		setUp: "Download 1.1 GB and start",
+		setUp: "Accept and download 1.1 GB",
+		setupTitle: "Set up voice mode",
+		setupWhat:
+			"Voice mode needs its voices and its speech recognizer: 1.1 GB, downloaded once and kept in this Pi's data folder, on its machine.",
+		setupPrivate: "What you say is turned into text on that machine. No outside speech service hears it.",
+		setupLicence:
+			"The voices are Supertonic 3 by Supertone, under the OpenRAIL-M licence. In short, nobody may use them to:",
+		// One use per line.
+		setupRestrictions: [
+			"break the law, or harm, exploit or harass anyone",
+			"spread false information, or imitate a person without their consent",
+			"publish speech without saying that a machine made it",
+			"give medical advice or interpret medical results",
+			"discriminate, decide about people's rights automatically, or serve justice, police, immigration or asylum work",
+		].join("\n"),
+		setupForAll: "This holds for everyone who uses voice mode on this Pi. The licence's own words count:",
+		setupFullLicence: "Read the licence",
+		setupAccept: "Accept and download",
+		setupNotNow: "Not now",
+		setupReader:
+			"Voice mode isn't set up on this Pi yet. An admin of this Pi can do it: by tapping this microphone, or in Global's Settings under Speech service.",
+		setupGoing: "Getting voice mode ready",
+		setupPercent: (percent: number) => `Downloading voice… ${percent}%`,
+		setupProgress: (percent: number, gigabytes: string) => `${percent}% of ${gigabytes} GB downloaded`,
+		setupStarting: "Starting voice…",
+		setupThen:
+			"You can close this. The download goes on, and voice mode starts listening here by itself when it's done.",
+		setupBackground: "You can close this. The download goes on.",
+		setupForget: "Don't start by itself",
+		setupClose: "OK",
+		setupFailed: "Voice mode couldn't be set up",
+		setupFailedHint: "It tries again by itself, and goes on where it stopped. You can also try again now.",
+		setupFailedReader:
+			"It tries again by itself. If it stays like this, an admin of this Pi can look at it in Global's Settings under Speech service.",
+		setupRetry: "Try again",
 		setUpHint:
 			"Voice mode needs a speech server. It comes with this plugin and downloads its voices and its recognizer once, 1.1 GB. What you say stays on this machine.",
 		licenceTerms:
@@ -103,7 +137,42 @@ export const messages = voicePlugin.messages({
 		ownDownloading: (percent: number, gigabytes: string) => `Lädt herunter: ${percent} % von ${gigabytes} GB`,
 		ownReady: "Läuft",
 		ownFailed: "Fehlgeschlagen, versucht es wieder",
-		setUp: "1,1 GB herunterladen und starten",
+		setUp: "Zustimmen und 1,1 GB herunterladen",
+		setupTitle: "Sprachmodus einrichten",
+		setupWhat:
+			"Der Sprachmodus braucht seine Stimmen und seine Spracherkennung: 1,1 GB, einmal heruntergeladen und im Datenordner dieses Pi auf seiner Maschine behalten.",
+		setupPrivate: "Was du sagst, wird auf dieser Maschine zu Text. Kein fremder Sprachdienst hört es.",
+		setupLicence:
+			"Die Stimmen sind Supertonic 3 von Supertone, unter der Lizenz OpenRAIL-M. Kurz gesagt darf niemand sie nutzen, um:",
+		// One use per line.
+		setupRestrictions: [
+			"Gesetze zu brechen oder jemandem zu schaden, ihn auszunutzen oder zu belästigen",
+			"Falsches zu verbreiten oder jemanden ohne Zustimmung nachzuahmen",
+			"Sprache zu veröffentlichen, ohne zu sagen, dass eine Maschine sie erzeugt hat",
+			"medizinischen Rat zu geben oder medizinische Ergebnisse zu deuten",
+			"zu diskriminieren, automatisch über Rechte von Menschen zu entscheiden oder für Justiz, Polizei, Einwanderung oder Asyl",
+		].join("\n"),
+		setupForAll: "Das gilt für alle, die den Sprachmodus auf diesem Pi nutzen. Es zählt der Wortlaut:",
+		setupFullLicence: "Die Lizenz lesen",
+		setupAccept: "Zustimmen und herunterladen",
+		setupNotNow: "Nicht jetzt",
+		setupReader:
+			"Der Sprachmodus ist auf diesem Pi noch nicht eingerichtet. Ein Admin dieses Pi kann das tun: mit einem Tipp auf dieses Mikrofon oder in den Einstellungen von Global unter Sprachdienst.",
+		setupGoing: "Der Sprachmodus wird vorbereitet",
+		setupPercent: (percent: number) => `Stimme lädt herunter… ${percent} %`,
+		setupProgress: (percent: number, gigabytes: string) => `${percent} % von ${gigabytes} GB heruntergeladen`,
+		setupStarting: "Sprachmodus startet…",
+		setupThen:
+			"Du kannst das schließen. Der Download läuft weiter, und der Sprachmodus hört hier von selbst zu, sobald er fertig ist.",
+		setupBackground: "Du kannst das schließen. Der Download läuft weiter.",
+		setupForget: "Nicht von selbst starten",
+		setupClose: "OK",
+		setupFailed: "Der Sprachmodus konnte nicht eingerichtet werden",
+		setupFailedHint:
+			"Es wird von selbst wieder versucht und geht dort weiter, wo es aufgehört hat. Du kannst es auch jetzt versuchen.",
+		setupFailedReader:
+			"Es wird von selbst wieder versucht. Bleibt es so, kann ein Admin dieses Pi in den Einstellungen von Global unter Sprachdienst nachsehen.",
+		setupRetry: "Noch einmal versuchen",
 		setUpHint:
 			"Der Sprachmodus braucht einen Sprachserver. Er kommt mit diesem Plugin und lädt seine Stimmen und seine Spracherkennung einmal herunter, 1,1 GB. Was du sagst, bleibt auf dieser Maschine.",
 		licenceTerms:

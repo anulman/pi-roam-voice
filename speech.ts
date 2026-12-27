@@ -14,6 +14,7 @@ import {
 	forbidden,
 	method,
 	nul,
+	PI_WORKSPACE,
 	type PiRoamPrincipal,
 	type SessionId,
 	str,
@@ -22,10 +23,20 @@ import {
 	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { callerKey, SessionAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { callerKey, callerOfPrincipal, givesTo, SessionAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
-import { ROOM_PATH, ServiceFailure, SpeechKind, TOKEN_PATH, VoiceService, Voices } from "./contract.ts";
+import {
+	type OwnProgress,
+	ROOM_PATH,
+	ServiceFailure,
+	Setup,
+	type SpeechId,
+	SpeechKind,
+	TOKEN_PATH,
+	VoiceService,
+	Voices,
+} from "./contract.ts";
 import { OwnSpeech, ownAddress } from "./own-speech.ts";
 import { voicePlugin } from "./plugin.ts";
 import { askServer, isOurs, reasonOf } from "./server-check.ts";
@@ -55,6 +66,7 @@ export const ServiceState = voicePlugin.local("service-state", {
 		voices: union([Voices, nul()]),
 		failure: union([ServiceFailure, nul()]),
 		version: union([str(), nul()]),
+		setup: Setup,
 		refresh: method(),
 	},
 });
@@ -87,6 +99,43 @@ export async function currentSpeech(ctx: Ctx): Promise<SpeechAddress | undefined
 	}
 	const rows = (await store.speeches.all.page({}, 10, ctx)).items;
 	return rows.find((row) => row.url !== "" && row.token !== "");
+}
+
+/**
+ * Where the speech service runs, from its rows: as chosen; else on this machine where the plugin has a server for it,
+ * unless an address was set before there was a choice. `asked`: it is to run here, the voices' licence accepted.
+ */
+export function whereOf(
+	ran: readonly { readonly on: boolean }[],
+	setups: readonly { readonly here: boolean }[],
+	addresses: readonly { readonly url: string }[],
+	supported: boolean,
+): { readonly own: boolean; readonly asked: boolean } {
+	const asked = ran[0]?.on ?? false;
+	const chosen = setups[0]?.here ?? ran[0]?.on;
+	return { own: chosen ?? (supported && (addresses[0]?.url ?? "") === ""), asked };
+}
+
+/** What stands between a person and voice mode (`Setup`). */
+export function setupOf(
+	where: { readonly own: boolean; readonly asked: boolean },
+	progress: OwnProgress,
+	configured: boolean,
+): Setup {
+	const at = (state: Setup["state"], change: Partial<Setup> = {}): Setup => ({
+		state,
+		percent: 0,
+		total: 0,
+		problem: null,
+		...change,
+	});
+	if (configured) return at("ready");
+	if (!where.own) return at("elsewhere");
+	if (!where.asked) return at("unasked");
+	const { phase, done, total, problem } = progress;
+	if (phase === "failed") return at("failed", { problem });
+	if (phase !== "downloading") return at("starting");
+	return at("downloading", { percent: total === 0 ? 0 : Math.floor((done / total) * 100), total });
 }
 
 /** `currentSpeech`, but none where what answers is no pi-speech, or too old a one. */
@@ -224,6 +273,10 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 		};
 		// The one run here comes and goes: asked again at each change.
 		const own = self.get(OwnSpeech, {});
+		const store = self.get(VoiceStore, {});
+		const chosen = self.liveQuery(store.own.all, {}, { first: 1 });
+		const setups = self.liveQuery(store.setups.all, {}, { first: 1 });
+		const addresses = self.liveQuery(store.speeches.all, {}, { first: 1 });
 		self.onLive(async (ctx) => {
 			for (;;) {
 				const { phase } = own.progress.value;
@@ -243,6 +296,9 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			voices: self.derive([voices], ([value]) => value),
 			failure: self.derive([failure], ([value]) => value),
 			version: self.derive([version], ([value]) => value),
+			setup: self.derive([chosen, setups, addresses, own.progress, configured], ([on, set, at, progress, usable]) =>
+				setupOf(whereOf(on.rows, set.rows, at.rows, progress.supported), progress, usable),
+			),
 			refresh,
 		};
 	});
@@ -251,6 +307,8 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 		VoiceService,
 		(_params, principal, _admitted, self) => {
 			const state = self.get(ServiceState, {});
+			const store = self.get(VoiceStore, {});
+			const own = self.get(OwnSpeech, {});
 			const signIns = self.get(SignIns, {});
 			// A service that didn't answer is asked again whenever someone starts looking.
 			self.onLive(async (ctx) => {
@@ -261,6 +319,25 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 				voices: state.voices,
 				failure: state.failure,
 				version: state.version,
+				setup: state.setup,
+				manage: self.derive([givesTo(self, PI_WORKSPACE, callerOfPrincipal(principal))], ([answers]) =>
+					Object.values(answers).some(
+						(answer) => answer?.kind === SpeechKind.name && answer.ticks.includes("manage"),
+					),
+				),
+				setUp: async (ctx) => {
+					// As the caller: the kind has Manage's `setOwn` only for whoever may manage it.
+					const thing = (await store.speeches.all.page({}, 1, ctx)).items[0]?.speech as SpeechId | undefined;
+					const ref =
+						thing &&
+						(await ctx.get(SpeechKind.contract, { workspace: PI_WORKSPACE, thing }).catch(() => undefined));
+					if (thing === undefined || ref?.setOwn === undefined || principal.kind !== "person")
+						throw forbidden("badlogic.voice: setting voice mode up needs Manage on the speech service");
+					await store.accept({ speech: thing, by: principal.person }, ctx);
+					await own.tryAgain(ctx);
+					await state.refresh(ctx);
+					return null;
+				},
 				refresh: (ctx) => state.refresh(ctx),
 				roomUrl: async ({ session, conversation }, ctx) => {
 					// The calling sign-in, not the object's principal: one object serves every sign-in of the person.
@@ -284,19 +361,20 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			const own = self.get(OwnSpeech, {});
 			const row = self.liveQuery(store.speeches.one, { speech: thing }, { first: 1 });
 			const ownRow = self.liveQuery(store.own.one, { speech: thing }, { first: 1 });
+			const setups = self.liveQuery(store.setups.all, {}, { first: 1 });
 			return {
 				url: () => self.derive([row], ([{ rows }]) => rows[0]?.url ?? ""),
 				tokenSet: () => self.derive([row], ([{ rows }]) => (rows[0]?.token ?? "") !== ""),
-				// Nobody chose yet: this machine, unless an address was set before there was a choice.
 				own: () =>
-					self.derive([ownRow, row, own.progress], ([chosen, address, { supported }]) =>
-						chosen.rows[0] === undefined ? supported && (address.rows[0]?.url ?? "") === "" : chosen.rows[0].on,
+					self.derive(
+						[ownRow, setups, row, own.progress],
+						([on, set, at, { supported }]) => whereOf(on.rows, set.rows, at.rows, supported).own,
 					),
 				asked: () => self.derive([ownRow], ([{ rows }]) => rows[0]?.on ?? false),
 				ownProgress: () => self.derive([own.progress], ([value]) => value),
-				setOwn: async ({ own: on }, ctx) => {
-					await store.setOwn({ speech: thing, on }, ctx);
-					if (on) await own.tryAgain(ctx);
+				setOwn: async ({ own: here }, ctx) => {
+					await store.choose({ speech: thing, here }, ctx);
+					if (here) await own.tryAgain(ctx);
 					await state.refresh(ctx);
 					return null;
 				},

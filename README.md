@@ -55,9 +55,18 @@ What is here, under Configuration).
 
 ### On this machine
 
-The default. **On a fresh install nothing runs and nothing is downloaded** until an Admin of Global presses **Download 1.1
-GB and start** there; the voices' licence is linked beside it. Until then no composer shows a microphone. (An agent that
-is Admin of Global can do it with `badlogic__voice__speech__configure`, `own: true`.)
+The default. **On a fresh install nothing runs and nothing is downloaded** until an Admin of Global accepts the voices'
+licence (use restrictions included), once for the Pi:
+
+- **At the microphone:** the first tap in any session says what is downloaded (1.1 GB, once), where it stays and what the
+  licence asks. **Accept and download** starts it. It goes on with the sheet closed and shows under the composer and as a
+  ring around the microphone; once done, voice mode starts listening there by itself. The browser asks for the microphone
+  at the tap already. A tap while it downloads, by anyone, waits for it in their session too.
+- **In the Settings:** **Accept and download 1.1 GB**, the same download.
+
+Who isn't an Admin of Global reads who can do it. A failure is said, tried again by itself, and at once with **Try
+again**. An agent can choose this machine (`badlogic__voice__speech__configure`, `own: true`), but not accept the licence.
+Who accepted and when is kept in the plugin's `setups` table.
 
 - Its models go into the Pi's cache folder (`badlogic.voice/models`), each file checked; a download that broke goes on
   where it stopped. The Settings show how far it is, then the server's version and voices.
@@ -153,8 +162,10 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | `routes.ts` | a voice's sample, the voice log, the token drop's address |
 | `worker.ts` | `VoiceMode` on the session's worker, the `voice` prompt section and the agents' tools |
 | `web.tsx` | the page's registrations |
-| `voice-button.tsx` | the composer's microphone and orb, and an error under the composer |
+| `voice-button.tsx` | the composer's microphone and orb, and the setup's state or an error under the composer |
+| `voice-setup.tsx` | the first tap's sheet: the licence, the download, a failure |
 | `voice-settings.tsx` | the Voice section of the person's settings |
+| `licences.ts` | where the licences are read |
 | `speech-settings.tsx`, `speech-failure.tsx`, `autosave-row.tsx` | the Speech service's Settings part, and why it can't be used |
 | `choice.ts`, `page-fetch.ts` | a voice against the server's offer; samples and the voice log from the page |
 | `voice/` | p2's voice pipeline, ported |

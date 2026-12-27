@@ -3,11 +3,13 @@
 ### Added
 
 - The plugin's own speech server, `pi-speech`, for Linux, macOS and Windows. The Pi runs it on its machine: no address, no
-  token, no domain. After an install, one button in the Speech service's Settings downloads its models (1.1 GB) and starts
-  it. On a fast PC it starts to speak in 40 to 150 ms, and the text is there the moment you stop.
+  token, no domain. After an install, the first tap on the microphone shows an admin what is downloaded (1.1 GB) and
+  the voices' licence to accept; the download goes on in the background, and voice mode starts by itself once it is done.
+  The Speech service's Settings have the same button. On a fast PC it starts to speak in 40 to 150 ms, and the text is there the moment you stop.
 - It can run on another machine instead: give its address and token. The Pi says when what answers there is no
   `pi-speech`, too old, or not ready.
-- Agents that are Admin of Global can choose it (`badlogic__voice__speech__configure`'s `own`).
+- Agents that are Admin of Global can choose it (`badlogic__voice__speech__configure`'s `own`); a person accepts the
+  licence.
 - Speech service tools: the agents' tools over the speech service (`read`, `configure`, `drop`) come from a set, as Pi
   Roam's own do. A place switches single tools off, sets them differently or takes them out (Settings → Things → Agent
   tools).

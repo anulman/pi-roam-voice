@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { isCommand, roomOf } from "../bridge.ts";
 import { languagesOf, resolved } from "../choice.ts";
-import { voicesOf } from "../speech.ts";
+import { setupOf, voicesOf, whereOf } from "../speech.ts";
 import { microphoneError } from "../voice/engine.ts";
 import { Interruption, isEcho } from "../voice/interruption.ts";
 import { setVoice, VOICE_PROMPT, voicePrompt, voiceSection } from "../worker.ts";
@@ -149,5 +149,39 @@ describe("the agent's echo", () => {
 		);
 		// Only the person's message stopped the run (as any message while the agent works); the echo did nothing.
 		assert.deepEqual(did, ["stop"]);
+	});
+});
+
+describe("how far voice mode is set up", () => {
+	const off = { supported: true, phase: "off", done: 0, total: 0, problem: null } as const;
+
+	it("runs where it was chosen; else here, unless an address was set before", () => {
+		const url = [{ url: "https://voice.example.com" }];
+		assert.deepEqual(whereOf([], [], [], true), { own: true, asked: false });
+		assert.deepEqual(whereOf([], [], [], false), { own: false, asked: false });
+		assert.deepEqual(whereOf([], [], url, true), { own: false, asked: false });
+		assert.deepEqual(whereOf([{ on: false }], [{ here: true }], url, true), { own: true, asked: false });
+		// It ran here before the licence was asked for.
+		assert.deepEqual(whereOf([{ on: true }], [], url, true), { own: true, asked: true });
+	});
+
+	it("goes from unasked over the download to ready", () => {
+		const here = { own: true, asked: true };
+		const state = (...args: Parameters<typeof setupOf>) => setupOf(...args).state;
+		assert.equal(state({ own: true, asked: false }, off, false), "unasked");
+		assert.equal(state(here, off, false), "starting");
+		assert.deepEqual(setupOf(here, { ...off, phase: "downloading", done: 366e6, total: 1070e6 }, false), {
+			state: "downloading",
+			percent: 34,
+			total: 1070e6,
+			problem: null,
+		});
+		assert.equal(setupOf(here, { ...off, phase: "downloading" }, false).percent, 0);
+		assert.equal(
+			setupOf(here, { ...off, phase: "failed", problem: "no space left" }, false).problem,
+			"no space left",
+		);
+		assert.equal(state(here, { ...off, phase: "ready" }, true), "ready");
+		assert.equal(state({ own: false, asked: false }, off, false), "elsewhere");
 	});
 });

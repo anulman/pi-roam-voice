@@ -95,6 +95,19 @@ export const OwnProgress = obj({
 });
 export type OwnProgress = Static<typeof OwnProgress>;
 
+/**
+ * What stands between a person and voice mode: nothing (`ready`); nobody set this machine up yet (`unasked`: the voices'
+ * licence to accept, then the download); it starts, downloads (`percent` of `total` bytes) or failed (`problem`; it tries
+ * again by itself); or an address elsewhere is needed, missing or not usable (`elsewhere`).
+ */
+export const Setup = obj({
+	state: oneOf("ready", "unasked", "starting", "downloading", "failed", "elsewhere"),
+	percent: num(),
+	total: num(),
+	problem: union([str(), nul()]),
+});
+export type Setup = Static<typeof Setup>;
+
 /** Version 1 of `SpeechKind`: an address and a token. */
 const SpeechKindV1 = voicePlugin.thing("speech", {
 	version: 1,
@@ -136,7 +149,8 @@ const SpeechKindV2 = SpeechKindV1.evolve((e) =>
 /**
  * The speech service: one in Pi, in Global, always pi-speech; where it runs: on this machine (`own`: the plugin's own,
  * the default where it has one for the machine), or on another one at an address, with whether its token is set (the
- * token stays in Secrets). `asked`: somebody chose this machine (`setOwn`); only then it starts and downloads its models.
+ * token stays in Secrets). `asked`: somebody chose this machine (`setOwn`); only then it starts and
+ * downloads its models: once a person accepted the voices' licence (`VoiceService`'s `setUp`).
  */
 export const SpeechKind = SpeechKindV2.evolve((e) =>
 	e.addState("asked", bool()).changeTick("read", { gives: ["url", "tokenSet", "own", "ownProgress", "asked"] }),
@@ -165,11 +179,11 @@ export const NO_URL = "";
 
 /**
  * The speech service as people use it (on the server): its voices (null while it isn't set up or can't be used:
- * `failure` says why) and its version, `refresh` asking it again, and `roomUrl`, a single-use address of
+ * `failure` says why) and its version, how far it is set up (`setup`) and `setUp`, `refresh` asking it again, and `roomUrl`, a single-use address of
  * a conversation's voice room for the calling person, who may send to the conversation's agent.
  */
 export const VoiceService = voicePlugin.remote("service", {
-	version: 2,
+	version: 3,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -179,9 +193,17 @@ export const VoiceService = voicePlugin.remote("service", {
 		voices: union([Voices, nul()]),
 		failure: union([ServiceFailure, nul()]),
 		version: union([str(), nul()]),
+		setup: Setup,
+		/** Whether the caller may set it up: Manage on the speech service, an Admin of Global. */
+		manage: bool(),
 	},
 	methods: {
 		refresh: method(),
+		/**
+		 * Accepts the voices' licence for this Pi (kept with who did and when) and has this machine's speech server
+		 * download its models and start; again: tries what failed again. For whoever may manage the speech service.
+		 */
+		setUp: method(),
 		roomUrl: method(obj({ session: SessionId, conversation: ConversationKey }), obj({ url: str() })),
 	},
 });

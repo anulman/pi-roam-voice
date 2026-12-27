@@ -9,6 +9,7 @@ import {
 	type FacetHost,
 	method,
 	nul,
+	num,
 	obj,
 	type PiRoamPrincipal,
 	queries,
@@ -27,15 +28,28 @@ export type SpeechRow = { readonly speech: string; readonly url: string; readonl
 /** Whether a speech service is the plugin's own server on this machine. */
 const StoredOwn = obj({ speech: str(), on: bool() });
 
+/**
+ * What was chosen and accepted for a speech service: whether it runs on this machine (`here`), and the voices' licence
+ * accepted (`LICENCE`; empty: none yet), who did (a person) and when (ms).
+ */
+const StoredSetup = obj({ speech: str(), here: bool(), licence: str(), by: str(), at: num() });
+
+/** The voices' licence, by the commit of the files it came with: other files' licence would be asked for anew. */
+export const LICENCE = "supertonic-3@3cadd1ee6394adea1bd021217a0e650ede09a323";
+
 export const VoiceStore = voicePlugin.local("store", {
-	version: 2,
+	version: 3,
 	params: {},
 	members: {
 		speeches: queries(StoredSpeech, { one: obj({ speech: str() }), all: obj({}) }),
 		/** Sets what is given of a service's row (null: kept), making it when it isn't there. */
 		setSpeech: method(obj({ speech: str(), url: union([str(), nul()]), token: union([str(), nul()]) })),
 		own: queries(StoredOwn, { one: obj({ speech: str() }), all: obj({}) }),
-		setOwn: method(obj({ speech: str(), on: bool() })),
+		setups: queries(StoredSetup, { all: obj({}) }),
+		/** Chooses where it runs. Here, it starts only once `LICENCE` was accepted (`accept`), now or before. */
+		choose: method(obj({ speech: str(), here: bool() })),
+		/** Keeps that `by` accepted `LICENCE` for a speech service (the first stays), and has it run here. */
+		accept: method(obj({ speech: str(), by: str() })),
 		clearSpeech: method(obj({ speech: str() })),
 	},
 });
@@ -54,11 +68,19 @@ const Owns = voicePlugin.table("own", {
 	key: ["speech"],
 });
 
+/** One row per speech service whose place was chosen, or whose voices' licence was accepted, since this was asked. */
+const Setups = voicePlugin.table("setups", {
+	version: 1,
+	columns: { speech: str(), here: bool(), licence: str(), by: str(), at: num() },
+	key: ["speech"],
+});
+
 /** Serves `VoiceStore` on `host`. */
 export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(VoiceStore, (_params, self) => {
 		const speeches = self.table(Speeches);
 		const owns = self.table(Owns);
+		const setups = self.table(Setups);
 		return {
 			speeches: self.queries(
 				speeches,
@@ -77,9 +99,30 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					all: (_args: Record<string, never>) => query(Owns),
 				},
 			),
-			setOwn: ({ speech, on }, ctx) =>
+			setups: self.queries(
+				setups,
+				{
+					map: ({ speech, here, licence, by, at }) => ({ speech, here, licence, by, at }),
+					reads: ["speech", "here", "licence", "by", "at"],
+				},
+				{ all: (_args: Record<string, never>) => query(Setups) },
+			),
+			choose: ({ speech, here }, ctx) =>
 				self.tx(async (tx) => {
-					tx.put(owns, { speech, on });
+					const row = await tx.get(setups, { speech });
+					// It ran here before a licence was asked for: that stays so.
+					const running = (await tx.get(owns, { speech }))?.on ?? false;
+					if (row === undefined) tx.put(setups, { speech, here, licence: "", by: "", at: 0 });
+					else tx.update(setups, { speech }, { here });
+					tx.put(owns, { speech, on: here && (running || row?.licence === LICENCE) });
+					return null;
+				}, ctx),
+			accept: ({ speech, by }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(setups, { speech });
+					if (row?.licence === LICENCE) tx.update(setups, { speech }, { here: true });
+					else tx.put(setups, { speech, here: true, licence: LICENCE, by, at: Date.now() });
+					tx.put(owns, { speech, on: true });
 					return null;
 				}, ctx),
 			setSpeech: ({ speech, url, token }, ctx) =>
@@ -93,6 +136,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				self.tx(async (tx) => {
 					tx.delete(speeches, { speech });
 					tx.delete(owns, { speech });
+					tx.delete(setups, { speech });
 					return null;
 				}, ctx),
 		};
