@@ -35,8 +35,15 @@ class Client {
 		this.socket.addEventListener("error", () => {});
 	}
 	/** Takes the first message of `type`, leaving those before it. */
-	async pick(type) {
-		while (!this.messages.some((message) => message.type === type)) await sleep(5);
+	async pick(type, limit = 60_000) {
+		const end = performance.now() + limit;
+		while (!this.messages.some((message) => message.type === type)) {
+			assert.ok(
+				performance.now() < end && !this.over,
+				`no ${type}; got ${JSON.stringify(this.messages.map((m) => m.type))}`,
+			);
+			await sleep(5);
+		}
 		return this.messages.splice(
 			this.messages.findIndex((message) => message.type === type),
 			1,
@@ -260,9 +267,10 @@ const tests = {
 		const talking = talk(client, audio);
 		const finals = [];
 		for (let turn = 0; turn < 2; turn++) {
-			await client.until("speech_start");
-			const end = await client.until("speech_end");
-			const final = await client.until("final");
+			// A slow machine still decodes the first when the second begins.
+			await client.pick("speech_start");
+			const end = await client.pick("speech_end");
+			const final = await client.pick("final");
 			finals.push({ text: final.text, ms: Math.round(final.at - end.at) });
 		}
 		await talking;
@@ -366,7 +374,9 @@ const tests = {
 		tab.messages.length = 0;
 		guest.messages.length = 0;
 		owner.send({ type: "speak", id: "u4", text: "The agent talks at the same time. It has a lot to say." });
-		const sentence = await said("Wait, use the other file instead of this one.");
+		const sentence = await said(
+			"Wait, use the other file instead of this one, the one that I showed you yesterday in the evening.",
+		);
 		const talking = talk(owner, joined(quiet(0.5), sentence, quiet(1.5)));
 		await owner.until("speech_start");
 		const interim = await owner.until("interim");
@@ -374,7 +384,13 @@ const tests = {
 		const final = await owner.until("final");
 		await talking;
 		record.room = { text: final.text, ms: Math.round(final.at - end.at), interim: interim.text };
-		assert.ok(like(final.text, "wait use the other file instead of this one"), final.text);
+		assert.ok(
+			like(
+				final.text,
+				"wait use the other file instead of this one the one that i showed you yesterday in the evening",
+			),
+			final.text,
+		);
 		assert.ok(guest.messages.some((m) => m.type === "talking" && m.participant === "anna" && m.on));
 		const relayed = guest.messages.filter((m) => m.type === "binary" && m.data[0] === 2);
 		assert.ok(relayed.length > 10 && new TextDecoder().decode(relayed[0].data.slice(2, 6)) === "anna");
