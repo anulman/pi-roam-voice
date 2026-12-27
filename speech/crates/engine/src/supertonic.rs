@@ -685,3 +685,34 @@ mod memory {
         println!("dropped: {} MB", status("VmRSS"));
     }
 }
+
+#[cfg(test)]
+mod together {
+    use super::*;
+
+    /// Speaking and hearing at once take turns on the pool: both say and hear what they do alone.
+    #[test]
+    #[ignore = "needs PI_SPEECH_MODELS (a model folder) and PI_SPEECH_REFERENCE (NAME.audio: 16 kHz floats)"]
+    fn speaks_while_it_hears() {
+        let dir = std::env::var("PI_SPEECH_MODELS").unwrap();
+        let (tts, stt) = (crate::load_tts(Path::new(&dir)).unwrap(), crate::load_stt(Path::new(&dir)).unwrap());
+        let say = || {
+            let mut said = vec![];
+            tts.say(&Sentence { text: "The build is green again.", voice: "M1", speed: 1.05, language: "en", seed: Some(3) }, &AtomicBool::new(false), &mut |x| said.extend_from_slice(x)).unwrap();
+            said
+        };
+        let audio = reference::read("medium.audio");
+        let hear = || stt.transcribe(&audio, &AtomicBool::new(false)).unwrap();
+        let (said, heard) = (say(), hear());
+        let start = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| for _ in 0..12 { assert!(say() == said); });
+            for _ in 0..3 { scope.spawn(|| for _ in 0..4 { assert_eq!(hear(), heard); }); }
+            scope.spawn(|| for _ in 0..20 {
+                let stop = AtomicBool::new(false);
+                std::thread::scope(|inner| { inner.spawn(|| { std::thread::sleep(std::time::Duration::from_millis(15)); stop.store(true, Relaxed); }); let _ = stt.transcribe(&audio, &stop).unwrap(); });
+            });
+        });
+        println!("12 sentences and 12 utterances at once, 20 decodes cut short: {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    }
+}
