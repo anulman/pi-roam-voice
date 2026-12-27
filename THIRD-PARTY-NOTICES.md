@@ -35,10 +35,11 @@ to the GGUF format and quantized to 8 bits by [handy-computer](https://huggingfa
 `d8d8c32cb2017c57e5307767343e97870f8a7f53`. It comes as it is, without warranties (section 5 of the licence).
 NVIDIA does not endorse this plugin.
 
-## Silero VAD v4: where speech begins and ends
+## Silero VAD 6.3: where speech begins and ends
 
-© 2020-present Silero Team, MIT: [licenses/silero-vad-MIT.txt](licenses/silero-vad-MIT.txt). Its weights, exported by
-sherpa-onnx and stored here as plain numbers, are inside the executables (`speech/crates/server/assets/silero.bin`).
+© 2020-present Silero Team, MIT: [licenses/silero-vad-MIT.txt](licenses/silero-vad-MIT.txt). Its weights (from
+[silero-vad](https://github.com/snakers4/silero-vad), tag `v6.3`), stored here as plain numbers, are inside the
+executables (`speech/crates/server/assets/silero.bin`).
 
 ## Rust crates
 

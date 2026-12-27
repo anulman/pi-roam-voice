@@ -96,6 +96,7 @@ impl Speech {
                 silence: setting("VOICE_VAD_SILENCE", 0.8),
                 min_speech: setting("VOICE_VAD_MIN_SPEECH", 0.15),
                 preroll_ms: setting("VOICE_VAD_PREROLL_MS", 750.0),
+                ..Default::default()
             },
         })
     }

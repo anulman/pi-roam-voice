@@ -1,9 +1,8 @@
-//! Voice activity detection: Silero VAD v4 at 16 kHz and the rules sherpa-onnx makes utterances with, without either's
-//! library. The same probabilities (to rounding) and, to the sample, the same utterances: `tests/fixtures/vad.py` makes
-//! the recordings the tests compare with.
+//! Voice activity detection: Silero VAD 6.3 at 16 kHz and the rules sherpa-onnx makes utterances with, without either's
+//! library: the same probabilities (to rounding) and, from the same probabilities, to the sample the same utterances.
 //!
-//! The network is k2-fsa's export of silero-vad v4 (MIT, Copyright (c) 2020-present Silero Team); `assets/silero.bin`
-//! holds its weights in the order `Net::new` takes them.
+//! The network is silero-vad v6.3 (MIT, Copyright (c) 2020-present Silero Team); `assets/silero.bin` holds the weights
+//! of its `silero_vad_16k.safetensors` in the order `Net::new` takes them (`tests/fixtures/vad.py`).
 
 pub const RATE: usize = 16_000;
 pub const WINDOW: usize = 512;
@@ -12,41 +11,30 @@ const LONG: usize = 30 * RATE;
 const LONG_SILENCE: f32 = 0.1;
 const LONG_THRESHOLD: f32 = 0.9;
 
-const PAD: usize = 96;
+/// Samples before the window that the network sees again.
+const CONTEXT: usize = 64;
+const PAD: usize = 64;
 const TAP: usize = 256;
-const HOP: usize = 64;
+const HOP: usize = 128;
 const BINS: usize = 129;
-const FRAMES: usize = 8;
-const HIDDEN: usize = 64;
+const HIDDEN: usize = 128;
 
-/// A convolution over time with a kernel of 1: `weights[output][input]`.
-struct Point {
+/// A convolution over time with a kernel of 3, each side padded with 1: `weights[output][input][time]`.
+struct Layer {
     inputs: usize,
+    stride: usize,
     weights: &'static [f32],
-    bias: &'static [f32],
-}
-
-/// Two convolutions, over time per channel and then across channels, beside a shortcut.
-struct Block {
-    over: &'static [f32],
-    over_bias: &'static [f32],
-    across: Point,
-    shortcut: Option<Point>,
-}
-
-struct Lstm {
-    input: &'static [f32],
-    state: &'static [f32],
     bias: &'static [f32],
 }
 
 struct Net {
     basis: &'static [f32],
-    smooth: &'static [f32],
-    blocks: [Block; 4],
-    between: [Point; 4],
-    lstm: [Lstm; 2],
-    out: Point,
+    layers: [Layer; 4],
+    input: &'static [f32],
+    state: &'static [f32],
+    bias: [&'static [f32]; 2],
+    out: &'static [f32],
+    out_bias: f32,
 }
 
 static WEIGHTS: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| {
@@ -68,63 +56,21 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     lanes.iter().sum::<f32>() + rest
 }
 
-fn relu(values: &mut [f32]) {
-    values.iter_mut().for_each(|v| *v = v.max(0.0));
-}
-
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-impl Point {
-    /// `frames[time * inputs + channel]` to the outputs of every `stride`th time.
-    fn run(&self, frames: &[f32], stride: usize) -> Vec<f32> {
-        frames
-            .chunks_exact(self.inputs)
-            .step_by(stride)
-            .flat_map(|frame| self.weights.chunks_exact(self.inputs).zip(self.bias).map(|(w, b)| dot(w, frame) + b))
-            .collect()
-    }
-}
-
-impl Block {
-    fn run(&self, frames: &[f32]) -> Vec<f32> {
-        let channels = self.across.inputs;
-        let times = frames.len() / channels;
-        let mut over = vec![0.0; frames.len()];
-        for time in 0..times {
-            for tap in 0..5 {
-                let Some(from) = (time + tap).checked_sub(2).filter(|from| *from < times) else { continue };
-                for channel in 0..channels {
-                    over[time * channels + channel] += self.over[channel * 5 + tap] * frames[from * channels + channel];
-                }
-            }
-            for channel in 0..channels {
-                over[time * channels + channel] += self.over_bias[channel];
-            }
-        }
-        relu(&mut over);
-        let mut out = self.across.run(&over, 1);
-        let shortcut = self.shortcut.as_ref().map(|point| point.run(frames, 1));
-        out.iter_mut().zip(shortcut.as_deref().unwrap_or(frames)).for_each(|(o, s)| *o += s);
-        relu(&mut out);
-        out
-    }
-}
-
-impl Lstm {
-    fn run(&self, x: &[f32], h: &mut [f32], c: &mut [f32]) {
-        let gate = |gate: usize, unit: usize| {
-            let row = gate * HIDDEN + unit;
-            dot(&self.input[row * HIDDEN..][..HIDDEN], x) + dot(&self.state[row * HIDDEN..][..HIDDEN], h)
-                + self.bias[row] + self.bias[4 * HIDDEN + row]
-        };
-        // ONNX's order: input, output, forget, cell.
-        let gates: Vec<[f32; 4]> = (0..HIDDEN).map(|unit| [0, 1, 2, 3].map(|g| gate(g, unit))).collect();
-        for (unit, [input, output, forget, cell]) in gates.into_iter().enumerate() {
-            c[unit] = sigmoid(forget) * c[unit] + sigmoid(input) * cell.tanh();
-            h[unit] = sigmoid(output) * c[unit].tanh();
-        }
+impl Layer {
+    /// `frames[channel][time]` (`times` of them) to its outputs in the same order, never negative.
+    fn run(&self, frames: &[f32], times: usize) -> (Vec<f32>, usize) {
+        // Each time with its neighbours, in the weights' order.
+        let around: Vec<Vec<f32>> = (0..times).step_by(self.stride).map(|time| {
+            (0..self.inputs).flat_map(|channel| (0..3).map(move |tap| (channel, tap)))
+                .map(|(channel, tap)| (time + tap).checked_sub(1).filter(|t| *t < times).map_or(0.0, |t| frames[channel * times + t])).collect()
+        }).collect();
+        let out = self.weights.chunks_exact(self.inputs * 3).zip(self.bias)
+            .flat_map(|(weights, bias)| around.iter().map(move |frame| (dot(weights, frame) + bias).max(0.0))).collect();
+        (out, around.len())
     }
 }
 
@@ -137,80 +83,55 @@ impl Net {
             first
         };
         let basis = take(2 * BINS * TAP);
-        let smooth = take(7);
-        let point = |take: &mut dyn FnMut(usize) -> &'static [f32], inputs: usize, outputs: usize| Point {
-            inputs,
-            weights: take(inputs * outputs),
-            bias: take(outputs),
-        };
-        let block = |take: &mut dyn FnMut(usize) -> &'static [f32], inputs: usize, outputs: usize| Block {
-            over: take(inputs * 5),
-            over_bias: take(inputs),
-            across: point(take, inputs, outputs),
-            shortcut: (inputs != outputs).then(|| point(take, inputs, outputs)),
-        };
-        let blocks = [block(&mut take, 2 * BINS, 16), block(&mut take, 16, 32), block(&mut take, 32, 32), block(&mut take, 32, 64)];
-        let mut point = |inputs: usize, outputs: usize| Point { inputs, weights: take(inputs * outputs), bias: take(outputs) };
-        let out = point(HIDDEN, 1);
-        let between = [point(16, 16), point(32, 32), point(32, 32), point(64, 64)];
-        let mut lstm = || Lstm { input: take(4 * HIDDEN * HIDDEN), state: take(4 * HIDDEN * HIDDEN), bias: take(8 * HIDDEN) };
-        let lstm = [lstm(), lstm()];
+        let layers = [(BINS, 128, 1), (128, 64, 2), (64, 64, 2), (64, HIDDEN, 1)]
+            .map(|(inputs, outputs, stride)| Layer { inputs, stride, weights: take(outputs * inputs * 3), bias: take(outputs) });
+        let (input, state) = (take(4 * HIDDEN * HIDDEN), take(4 * HIDDEN * HIDDEN));
+        let bias = [take(4 * HIDDEN), take(4 * HIDDEN)];
+        let (out, out_bias) = (take(HIDDEN), take(1)[0]);
         assert!(rest.is_empty(), "the weights fit the network");
-        Net { basis, smooth, blocks, between, lstm, out }
+        Net { basis, layers, input, state, bias, out, out_bias }
     }
 }
 
 /// The network's state for one stream.
 struct State {
-    h: [[f32; HIDDEN]; 2],
-    c: [[f32; HIDDEN]; 2],
+    h: [f32; HIDDEN],
+    c: [f32; HIDDEN],
+    context: [f32; CONTEXT],
 }
 
 impl State {
     fn new() -> Self {
-        State { h: [[0.0; HIDDEN]; 2], c: [[0.0; HIDDEN]; 2] }
+        State { h: [0.0; HIDDEN], c: [0.0; HIDDEN], context: [0.0; CONTEXT] }
     }
 
     /// How likely `window` holds speech, 0 to 1.
     fn probability(&mut self, window: &[f32]) -> f32 {
         let net = &*NET;
-        // The window mirrored at both ends.
-        let mirrored: Vec<f32> = (1..=PAD).rev().map(|n| window[n]).chain(window.iter().copied())
-            .chain((2..PAD + 2).map(|n| window[WINDOW - n])).collect();
-        // Per time: the magnitudes, then their logarithms less a smoothed mean over time.
-        let mut frames = vec![0.0; FRAMES * 2 * BINS];
-        let mut means = [0.0f32; FRAMES];
-        for time in 0..FRAMES {
-            let piece = &mirrored[time * HOP..][..TAP];
-            let (magnitudes, logs) = frames[time * 2 * BINS..][..2 * BINS].split_at_mut(BINS);
-            for bin in 0..BINS {
-                let real = dot(&net.basis[bin * TAP..][..TAP], piece);
-                let imaginary = dot(&net.basis[(BINS + bin) * TAP..][..TAP], piece);
-                magnitudes[bin] = (real * real + imaginary * imaginary).sqrt();
-                logs[bin] = (1.0 + magnitudes[bin] * 1_048_576.0).ln();
-            }
-            means[time] = logs.iter().sum::<f32>() / BINS as f32;
+        // What came before, the window, and its end mirrored.
+        let samples: Vec<f32> = self.context.iter().chain(window).chain((2..PAD + 2).map(|n| &window[WINDOW - n])).copied().collect();
+        self.context.copy_from_slice(&window[WINDOW - CONTEXT..]);
+        let pieces: Vec<&[f32]> = samples.windows(TAP).step_by(HOP).collect();
+        let mut times = pieces.len();
+        let mut frames: Vec<f32> = (0..BINS).flat_map(|bin| pieces.iter().map(move |piece| {
+            let [real, imaginary] = [bin, BINS + bin].map(|row| dot(&net.basis[row * TAP..][..TAP], piece));
+            (real * real + imaginary * imaginary).sqrt()
+        })).collect();
+        for layer in &net.layers {
+            (frames, times) = layer.run(&frames, times);
         }
-        let around: Vec<f32> = [3, 2, 1].into_iter().chain(0..FRAMES).chain([FRAMES - 2, FRAMES - 3, FRAMES - 4]).map(|n| means[n]).collect();
-        let mean = around.windows(7).map(|seven| dot(seven, net.smooth)).sum::<f32>() / FRAMES as f32;
-        for frame in frames.chunks_exact_mut(2 * BINS) {
-            frame[BINS..].iter_mut().for_each(|log| *log -= mean);
+        let h = self.h;
+        let gate = |gate: usize, unit: usize| {
+            let row = gate * HIDDEN + unit;
+            dot(&net.input[row * HIDDEN..][..HIDDEN], &frames) + dot(&net.state[row * HIDDEN..][..HIDDEN], &h) + net.bias[0][row] + net.bias[1][row]
+        };
+        for unit in 0..HIDDEN {
+            // PyTorch's order: input, forget, cell, output.
+            let [input, forget, cell, output] = [0, 1, 2, 3].map(|g| gate(g, unit));
+            self.c[unit] = sigmoid(forget) * self.c[unit] + sigmoid(input) * cell.tanh();
+            self.h[unit] = sigmoid(output) * self.c[unit].tanh();
         }
-        for ((block, between), stride) in net.blocks.iter().zip(&net.between).zip([2, 2, 2, 1]) {
-            frames = between.run(&block.run(&frames), stride);
-            relu(&mut frames);
-        }
-        let mut sum = 0.0;
-        let times = frames.len() / HIDDEN;
-        for frame in frames.chunks_exact(HIDDEN) {
-            net.lstm[0].run(frame, &mut self.h[0], &mut self.c[0]);
-            let first = self.h[0];
-            net.lstm[1].run(&first, &mut self.h[1], &mut self.c[1]);
-            let mut top = self.h[1];
-            relu(&mut top);
-            sum += sigmoid(net.out.run(&top, 1)[0]);
-        }
-        sum / times as f32
+        sigmoid(self.h.iter().zip(net.out).map(|(h, w)| h.max(0.0) * w).sum::<f32>() + net.out_bias)
     }
 }
 
@@ -233,6 +154,9 @@ pub struct Detector {
     head: usize,
     /// The utterance in progress starts here.
     start: Option<usize>,
+    /// Probabilities to take instead of the network's, the next one last: the rules alone.
+    #[cfg(test)]
+    pub script: Vec<f32>,
 }
 
 /// Samples of `seconds`, rounded as sherpa does.
@@ -254,6 +178,8 @@ impl Detector {
             buffer: vec![],
             head: 0,
             start: None,
+            #[cfg(test)]
+            script: vec![],
         }
     }
 
@@ -317,6 +243,8 @@ impl Detector {
 
     fn speech(&mut self, window: &[f32], threshold: f32, silence: usize) -> bool {
         let probability = self.state.probability(window);
+        #[cfg(test)]
+        let probability = self.script.pop().unwrap_or(probability);
         self.seen += WINDOW;
         if probability > threshold {
             self.silent_from = 0;

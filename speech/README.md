@@ -4,7 +4,7 @@ Speech to text and text to speech on this machine, as one executable: no Python,
 (the folder above) ships it for six systems and runs it. It speaks the same protocol as
 [sts-server](https://github.com/earendil-works/sts-server), the Python service it replaces.
 
-- **Speech to text:** Silero VAD v4 and Parakeet TDT 0.6B v3 (25 European languages).
+- **Speech to text:** Silero VAD 6.3 and Parakeet TDT 0.6B v3 (25 European languages).
 - **Text to speech:** Supertonic 3 (10 voices, 31 languages).
 - **Models** are downloaded once into a data folder, about 1.1 GB, each file checked against its SHA-256; a download
   that broke goes on where it stopped.
@@ -22,7 +22,7 @@ program that started it, however that one ended.
 
 ## How it stays quick
 
-- **The text is there when you stop.** An utterance ends a whole pause after its last word (0.8 s). Where it will be cut
+- **The text is there when you stop.** An utterance ends a whole pause after its last word (0.8 s and a quarter more). Where it will be cut
   is known as soon as the silence begins, so it is decoded in the first 0.2 s of the pause and the text goes out the
   moment the pause is over. It is used only when the utterance has exactly the samples that were decoded.
 - **No cold start from swap.** Idle for 10 minutes (`VOICE_IDLE_S`) it frees the models, so nothing of them can be
@@ -58,6 +58,12 @@ each 32. Wrong words on recordings of [FLEURS](https://huggingface.co/datasets/g
 | French, Spanish, Italian, Polish | 4.5 %, 3.5 %, 1.8 %, 8.7 % | 4.4 %, 3.6 %, 1.9 %, 9.3 % |
 | noise 10 dB below the voice: English, German | 9.5 %, 14.4 % | 9.9 %, 14.6 % |
 | 30 dB quieter: English, German | 14.1 %, 5.8 % | 13.8 %, 5.7 % |
+
+Cut out by the detector from a stream with the noise of rooms and household machines, the voice at -25 to -60 dB of full
+scale and 5 to 30 dB above the noise: 8.8 % of 17,748 words wrong, 8.5 % without a detector. Of what was said in four
+meetings, recorded by a microphone on the table, it passes on 96 % of the words. Sounds that are no speech start it a
+few times an hour (instrumental music, dishes, a dog) or some 70 times (somebody coughing all along); singing, a
+television and people talking nearby count as speech.
 
 ## API
 

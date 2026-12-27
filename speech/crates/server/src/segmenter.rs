@@ -6,7 +6,7 @@
 //!
 //! If a client stops sending mid-utterance, the server calls `flush` once `stalled`, so the utterance still ends on time.
 //!
-//! **Looking ahead.** An utterance ends a whole pause (0.8 s) after the last word, and what it holds is known long
+//! **Looking ahead.** An utterance ends a whole pause (0.8 s, and `linger`) after the last word, and what it holds is known long
 //! before: the detector cuts it at a point fixed by where the silence began. After `PAUSE` windows of silence,
 //! `Event::Pause` carries the utterance as it will be if nobody speaks on. The server decodes it at once and uses the
 //! text only if the utterance's samples turn out equal.
@@ -39,17 +39,21 @@ pub struct Settings {
     pub silence: f32,
     pub min_speech: f32,
     pub preroll_ms: f32,
+    /// Added to `silence`. Silero 4, which this service had first, went on hearing speech for some tenths of a second
+    /// after it; Silero 6 stops with the voice. In meetings people who pause to think are cut off as often as before
+    /// with this much (at 0.8 s), and half as often again without it.
+    pub linger: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { threshold: 0.5, silence: 0.8, min_speech: 0.15, preroll_ms: 750.0 }
+        Settings { threshold: 0.5, silence: 0.8, min_speech: 0.15, preroll_ms: 750.0, linger: 0.25 }
     }
 }
 
 impl Settings {
     fn detector(&self) -> Detector {
-        Detector::new(self.threshold, self.silence, self.min_speech)
+        Detector::new(self.threshold, self.silence + self.linger, self.min_speech)
     }
 }
 
@@ -119,6 +123,12 @@ impl Segmenter {
         }
     }
 
+    /// Takes these probabilities of speech, window by window, instead of the detector's own.
+    #[cfg(test)]
+    pub fn follow(&mut self, probabilities: impl DoubleEndedIterator<Item = f32>) {
+        self.vad.script = probabilities.rev().collect();
+    }
+
     pub fn silence(&self) -> f32 {
         self.settings.silence
     }
@@ -163,7 +173,7 @@ impl Segmenter {
         let mut events = vec![];
         let step = vec![0.0; RATE / 10];
         // Silero's probability decays over a few windows, then the pause must pass: at most the pause + 1 s.
-        for _ in 0..((self.settings.silence + 1.0) * 10.0) as usize {
+        for _ in 0..((self.settings.silence + self.settings.linger + 1.0) * 10.0) as usize {
             events.extend(self.accept(&step));
             if !self.speaking {
                 break;

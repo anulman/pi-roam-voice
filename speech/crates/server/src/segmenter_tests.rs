@@ -92,16 +92,17 @@ fn write_voicelike() {
     std::fs::write(file, crate::voicelike::scene().iter().flat_map(|sample| sample.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
 }
 
-/// The same utterances as the Python service, from the same frame on, to the sample; and each known at its pause.
+/// From the same probabilities the same utterances as the Python service (its detector was Silero 4), from the same frame
+/// on, to the sample; and each known at its pause.
 #[test]
 fn cuts_as_the_python_service() {
     let (mut utterances, mut known) = (0, 0);
     for (audio, expected) in recordings() {
         for case in expected["cases"].as_array().unwrap() {
-            let mut segmenter = segmenter(case["preroll"].as_f64().unwrap() as f32);
-            if let Some(silence) = case["silence"].as_f64() {
-                segmenter.set_silence(silence as f32);
-            }
+            let usual = Settings::default();
+            let silence = case["silence"].as_f64().map_or(usual.silence, |silence| silence as f32);
+            let mut segmenter = Segmenter::new(Settings { preroll_ms: case["preroll"].as_f64().unwrap() as f32, silence, linger: 0.0, ..usual });
+            segmenter.follow(expected["followed"].as_array().unwrap().iter().map(|p| p.as_f64().unwrap() as f32));
             let (mut events, mut found, mut ahead) = (vec![], vec![], None);
             for (index, frame) in audio.chunks(1600).enumerate() {
                 for event in segmenter.accept(frame) {
@@ -154,7 +155,7 @@ fn preroll_keeps_a_quiet_first_word() {
 #[ignore = "needs the models"]
 fn the_pause_splits() {
     let [a, b, c] = ["Open the settings page.", "Then pick a voice.", "Save it when you are done."].map(|text| say(text, "F1"));
-    let gap = pause(1.0);
+    let gap = pause(1.3);
     let audio = scene(&[&gap, &a, &gap, &b, &gap, &c, &pause(2.0)], 2);
     for (silence, expected) in [(None, 3), (Some(0.8), 3), (Some(1.5), 1)] {
         let mut segmenter = segmenter(750.0);
@@ -168,7 +169,7 @@ fn the_pause_splits() {
         assert_eq!(utterances.len(), expected, "silence {silence:?}");
     }
     // Changed in the middle of the first sentence: from the second on.
-    let middle = (RATE + a.len() / 2) / 1600 * 1600;
+    let middle = (gap.len() + a.len() / 2) / 1600 * 1600;
     let mut segmenter = segmenter(750.0);
     let mut utterances = ends(run(&mut segmenter, &audio[..middle]));
     assert!(segmenter.speaking);
@@ -177,7 +178,7 @@ fn the_pause_splits() {
     utterances.extend(ends(run(&mut segmenter, &audio[middle..])));
     assert_eq!(utterances.len(), 2, "[a] [b c]");
     let second = locate(&audio, &utterances[1]);
-    assert!(second <= RATE + a.len() + RATE && second + utterances[1].len() > audio.len() - 2 * RATE - c.len() / 2);
+    assert!(second <= gap.len() + a.len() + gap.len() && second + utterances[1].len() > audio.len() - 2 * RATE - c.len() / 2);
 }
 
 #[test]
@@ -236,7 +237,7 @@ fn a_pause_knows_the_end() {
         let mut parts = vec![pause(1.0)];
         for turn in 0..12 {
             parts.push(say(texts[turn % texts.len()], ["F1", "M1", "F3", "M4"][random(4) as usize]));
-            parts.push(pause(silence * (0.4 + 0.2 * random(8) as f32)));
+            parts.push(pause((silence + Settings::default().linger) * (0.4 + 0.2 * random(8) as f32)));
         }
         parts.push(pause(3.0));
         let audio = scene(&parts.iter().map(|part| &part[..]).collect::<Vec<_>>(), 8);
