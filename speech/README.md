@@ -59,9 +59,6 @@ each 32. Wrong words on recordings of [FLEURS](https://huggingface.co/datasets/g
 | noise 10 dB below the voice: English, German | 9.5 %, 14.4 % | 9.9 %, 14.6 % |
 | 30 dB quieter: English, German | 14.1 %, 5.8 % | 13.8 %, 5.7 % |
 
-**Very quiet speech gets lost before that:** the detector (`vad.rs`) hears nothing in many recordings whose voice is
-softer than about -50 dB of full scale, and what it misses is never recognized.
-
 ## API
 
 Every request needs `Authorization: Bearer $VOICE_TOKEN`, but `GET /health`.
