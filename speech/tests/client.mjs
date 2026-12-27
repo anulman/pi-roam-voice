@@ -21,16 +21,26 @@ class Client {
 		this.socket.binaryType = "arraybuffer";
 		this.closed = new Promise((done) => this.socket.addEventListener("close", (event) => done(event)));
 		this.socket.addEventListener("message", ({ data }) => {
-			this.messages.push(typeof data === "string" ? { ...JSON.parse(data), at: performance.now() } : { type: "binary", data: new Uint8Array(data), at: performance.now() });
+			this.messages.push(
+				typeof data === "string"
+					? { ...JSON.parse(data), at: performance.now() }
+					: { type: "binary", data: new Uint8Array(data), at: performance.now() },
+			);
 			this.#wake();
 		});
-		this.socket.addEventListener("close", () => { this.over = true; this.#wake(); });
+		this.socket.addEventListener("close", () => {
+			this.over = true;
+			this.#wake();
+		});
 		this.socket.addEventListener("error", () => {});
 	}
 	/** Takes the first message of `type`, leaving those before it. */
 	async pick(type) {
 		while (!this.messages.some((message) => message.type === type)) await sleep(5);
-		return this.messages.splice(this.messages.findIndex((message) => message.type === type), 1)[0];
+		return this.messages.splice(
+			this.messages.findIndex((message) => message.type === type),
+			1,
+		)[0];
 	}
 	/** Takes the first message of `type` that `also` holds for, and all before it. */
 	async until(type, also = () => true, limit = 60_000) {
@@ -39,17 +49,40 @@ class Client {
 			const index = this.messages.findIndex((message) => message.type === type && also(message));
 			if (index >= 0) return this.messages.splice(0, index + 1).at(-1);
 			const left = end - performance.now();
-			assert.ok(left > 0 && !this.over, `no ${type}; got ${JSON.stringify(this.messages.map((m) => m.type))}${this.over ? " (closed)" : ""}`);
-			await Promise.race([new Promise((done) => { this.#wake = done; }), sleep(left)]);
+			assert.ok(
+				left > 0 && !this.over,
+				`no ${type}; got ${JSON.stringify(this.messages.map((m) => m.type))}${this.over ? " (closed)" : ""}`,
+			);
+			await Promise.race([
+				new Promise((done) => {
+					this.#wake = done;
+				}),
+				sleep(left),
+			]);
 		}
 	}
-	send(message) { this.socket.send(message instanceof Uint8Array ? message : JSON.stringify(message)); }
-	close() { this.socket.close(); return this.closed; }
+	send(message) {
+		this.socket.send(message instanceof Uint8Array ? message : JSON.stringify(message));
+	}
+	close() {
+		this.socket.close();
+		return this.closed;
+	}
 }
-const room = (id, pid, role, name = pid) => new Client("/room", { "X-Room": id, "X-Participant-Id": pid, "X-Participant-Role": role, "X-Participant-Name": encodeURIComponent(name) });
+const room = (id, pid, role, name = pid) =>
+	new Client("/room", {
+		"X-Room": id,
+		"X-Participant-Id": pid,
+		"X-Participant-Role": role,
+		"X-Participant-Name": encodeURIComponent(name),
+	});
 
 async function speak(body) {
-	const answer = await fetch(`${url}/speak`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+	const answer = await fetch(`${url}/speak`, {
+		method: "POST",
+		headers: { ...headers, "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
 	return { status: answer.status, headers: answer.headers, data: new Uint8Array(await answer.arrayBuffer()) };
 }
 
@@ -64,7 +97,15 @@ async function said(text, voice = "supertonic-M1") {
 	return out;
 }
 const quiet = (seconds) => new Int16Array(Math.round(seconds * RATE)).map(() => Math.round((Math.random() - 0.5) * 20));
-const joined = (...parts) => { const out = new Int16Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
+const joined = (...parts) => {
+	const out = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.length;
+	}
+	return out;
+};
 /** Sends `audio` in 100 ms frames at `speed` times real time, from now on. */
 async function talk(client, audio, speed = 1) {
 	const start = performance.now();
@@ -74,8 +115,16 @@ async function talk(client, audio, speed = 1) {
 	}
 }
 /** Whether `text` is about what was said: a voice sounds different every time, and is misheard now and then. */
-const like = (text, expected) => { const heard = words(text).split(" "); const all = expected.split(" "); return all.filter((word) => heard.includes(word)).length * 2 >= all.length; };
-const words = (text) => text.toLowerCase().replace(/[^a-z ]/g, "").trim();
+const like = (text, expected) => {
+	const heard = words(text).split(" ");
+	const all = expected.split(" ");
+	return all.filter((word) => heard.includes(word)).length * 2 >= all.length;
+};
+const words = (text) =>
+	text
+		.toLowerCase()
+		.replace(/[^a-z ]/g, "")
+		.trim();
 
 const tests = {
 	async health() {
@@ -101,9 +150,14 @@ const tests = {
 		assert.equal(view.getUint32(40, true), data.length - 44);
 		record.speakBytes = data.length;
 		for (const [body, error] of [
-			[{ text: " " }, "invalid text"], [{ text: "x".repeat(2001) }, "invalid text"], [{ text: "a", voice: "supertonic-Z9" }, "unknown voice supertonic-Z9"],
-			[{ text: "a", engine: "nope" }, "unknown engine nope"], [{ text: "a", speed: 3 }, "invalid speed"], [{ text: "a", language: "xx" }, "unknown language xx for engine supertonic"],
-			[{ text: "a", speed: "fast" }, "invalid speed"], [{}, "expected {text, engine?, voice?, speed?, language?}"],
+			[{ text: " " }, "invalid text"],
+			[{ text: "x".repeat(2001) }, "invalid text"],
+			[{ text: "a", voice: "supertonic-Z9" }, "unknown voice supertonic-Z9"],
+			[{ text: "a", engine: "nope" }, "unknown engine nope"],
+			[{ text: "a", speed: 3 }, "invalid speed"],
+			[{ text: "a", language: "xx" }, "unknown language xx for engine supertonic"],
+			[{ text: "a", speed: "fast" }, "invalid speed"],
+			[{}, "expected {text, engine?, voice?, speed?, language?}"],
 		]) {
 			const refused = await speak(body);
 			assert.equal(refused.status, 400);
@@ -113,7 +167,13 @@ const tests = {
 	async stream() {
 		const client = new Client("/speak/stream");
 		await client.until("ready");
-		client.send({ type: "speak", id: "one", text: "First sentence. Second sentence.", voice: "supertonic-F2", speed: 1.2 });
+		client.send({
+			type: "speak",
+			id: "one",
+			text: "First sentence. Second sentence.",
+			voice: "supertonic-F2",
+			speed: 1.2,
+		});
 		client.send({ type: "speak", id: "one", text: "Again." });
 		client.send({ type: "speak", id: "two", text: "This one is cancelled before it starts, since it waits." });
 		client.send({ type: "cancel", id: "two" });
@@ -134,12 +194,26 @@ const tests = {
 			} else seen.push(message);
 		}
 		const start = seen.find((m) => m.type === "start");
-		assert.deepEqual([start.id, start.engine, start.voice, start.language, start.sampleRate], ["one", "supertonic", "supertonic-F2", "en", 44_100]);
+		assert.deepEqual(
+			[start.id, start.engine, start.voice, start.language, start.sampleRate],
+			["one", "supertonic", "supertonic-F2", "en", 44_100],
+		);
 		const done = seen.find((m) => m.type === "done" && m.id === "one");
 		assert.equal(done.cancelled, false);
 		assert.ok(done.firstChunkMs <= done.ms && Math.abs(done.audioMs - (bytes / 2 / 44_100) * 1000) < 1);
 		assert.equal(seen.find((m) => m.type === "done" && m.id === "two").cancelled, true);
-		assert.deepEqual(seen.filter((m) => m.type === "error").map((m) => [m.id, m.error]).sort(), [["bad", "unknown language xx for engine supertonic"], ["one", "duplicate id"], [undefined, "invalid id"], [undefined, "expected type speak or cancel"]].sort());
+		assert.deepEqual(
+			seen
+				.filter((m) => m.type === "error")
+				.map((m) => [m.id, m.error])
+				.sort(),
+			[
+				["bad", "unknown language xx for engine supertonic"],
+				["one", "duplicate id"],
+				[undefined, "invalid id"],
+				[undefined, "expected type speak or cancel"],
+			].sort(),
+		);
 		assert.ok(!seen.some((m) => m.type === "start" && m.id === "two"));
 		// Cancelled while it runs: no more of it, and the next one is said.
 		client.send({ type: "speak", id: "long", text: "This is said. ".repeat(20) });
@@ -151,16 +225,38 @@ const tests = {
 		assert.equal((await client.close()).wasClean, true);
 	},
 	async listen() {
-		assert.equal((await fetch(`${url}/listen?silence=9`, { headers: { ...headers, Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==" } }).catch(() => ({ status: 400 }))).status, 400);
+		assert.equal(
+			(
+				await fetch(`${url}/listen?silence=9`, {
+					headers: {
+						...headers,
+						Connection: "Upgrade",
+						Upgrade: "websocket",
+						"Sec-WebSocket-Version": "13",
+						"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+					},
+				}).catch(() => ({ status: 400 }))
+			).status,
+			400,
+		);
 		const client = new Client("/listen?silence=0.8");
-		assert.deepEqual((({ sampleRate, silence }) => [sampleRate, Math.round(silence * 1e6) / 1e6])(await client.until("ready")), [RATE, 0.8]);
+		assert.deepEqual(
+			(({ sampleRate, silence }) => [sampleRate, Math.round(silence * 1e6) / 1e6])(await client.until("ready")),
+			[RATE, 0.8],
+		);
 		client.send({ type: "vad", silence: 5 });
 		assert.equal((await client.until("error")).code, "invalid_config");
 		client.send({ type: "vad", silence: 1.2 });
 		assert.equal((await client.until("vad")).silence, 1.2);
 		client.send({ type: "vad", silence: 0.8 });
 		await client.until("vad");
-		const audio = joined(quiet(0.5), await said("Open the settings page."), quiet(1.4), await said("Then pick a voice."), quiet(1.5));
+		const audio = joined(
+			quiet(0.5),
+			await said("Open the settings page."),
+			quiet(1.4),
+			await said("Then pick a voice."),
+			quiet(1.5),
+		);
 		const talking = talk(client, audio);
 		const finals = [];
 		for (let turn = 0; turn < 2; turn++) {
@@ -171,7 +267,10 @@ const tests = {
 		}
 		await talking;
 		record.listen = finals;
-		assert.ok(like(finals[0].text, "open the settings page") && like(finals[1].text, "then pick a voice"), JSON.stringify(finals));
+		assert.ok(
+			like(finals[0].text, "open the settings page") && like(finals[1].text, "then pick a voice"),
+			JSON.stringify(finals),
+		);
 		// A microphone muted in the middle of an utterance: it ends all the same.
 		await talk(client, joined(quiet(0.3), await said("Please run the tests again.")));
 		await client.until("speech_start");
@@ -193,7 +292,13 @@ const tests = {
 		const id = `p2-test-${process.pid}`;
 		const owner = room(id, "anna", "owner", "Änna");
 		const welcome = await owner.until("welcome");
-		assert.deepEqual(welcome.you, { id: "anna", name: "Änna", role: "owner", connections: 1, connectionId: welcome.you.connectionId });
+		assert.deepEqual(welcome.you, {
+			id: "anna",
+			name: "Änna",
+			role: "owner",
+			connections: 1,
+			connectionId: welcome.you.connectionId,
+		});
 		assert.deepEqual(welcome.tts, { engine: "supertonic", voice: "supertonic-F1", speed: null, language: "en" });
 		assert.equal(welcome.current, null);
 		record.limits = welcome.limits;
@@ -206,7 +311,13 @@ const tests = {
 		guest.send({ type: "speak", id: "g", text: "No." });
 		assert.deepEqual((({ code, id }) => [code, id])(await guest.until("error")), ["forbidden", "g"]);
 		owner.send({ type: "config", voice: "supertonic-M2", speed: 1.1, language: "de" });
-		assert.deepEqual((({ at, ...rest }) => rest)(await guest.until("config")), { type: "config", engine: "supertonic", voice: "supertonic-M2", speed: 1.1, language: "de" });
+		assert.deepEqual((({ at, ...rest }) => rest)(await guest.until("config")), {
+			type: "config",
+			engine: "supertonic",
+			voice: "supertonic-M2",
+			speed: 1.1,
+			language: "de",
+		});
 		owner.send({ type: "config", language: "en" });
 		assert.equal((await guest.until("config")).voice, "supertonic-M2");
 		owner.send({ type: "config", voice: "kokoro-none" });
@@ -216,18 +327,20 @@ const tests = {
 		tab.send({ type: "speak", id: "u1", text: "Hello everyone. This is said once." });
 		assert.equal((await owner.pick("speak_ack")).duplicate, false);
 		assert.equal((await tab.pick("speak_ack")).duplicate, true);
-		const heard = await Promise.all([owner, tab, guest].map(async (client) => {
-			await client.until("tts_start");
-			let pcm = 0;
-			for (;;) {
-				const message = await client.until("binary", undefined, 20_000).catch(() => null) ?? {};
-				const { data } = message;
-				assert.deepEqual([data[0], data[1], new TextDecoder().decode(data.slice(2, 4))], [1, 2, "u1"]);
-				pcm += data.length - 4;
-				while (client.messages.length === 0) await sleep(5);
-				if (client.messages[0].type === "tts_done") return pcm;
-			}
-		}));
+		const heard = await Promise.all(
+			[owner, tab, guest].map(async (client) => {
+				await client.until("tts_start");
+				let pcm = 0;
+				for (;;) {
+					const message = (await client.until("binary", undefined, 20_000).catch(() => null)) ?? {};
+					const { data } = message;
+					assert.deepEqual([data[0], data[1], new TextDecoder().decode(data.slice(2, 4))], [1, 2, "u1"]);
+					pcm += data.length - 4;
+					while (client.messages.length === 0) await sleep(5);
+					if (client.messages[0].type === "tts_done") return pcm;
+				}
+			}),
+		);
 		assert.ok(heard[0] > 44_100 && heard.every((bytes) => bytes === heard[0]));
 		// Cancel: the running and the waiting one.
 		owner.send({ type: "speak", id: "u2", text: "This goes on for a while. ".repeat(10) });
@@ -235,8 +348,16 @@ const tests = {
 		await owner.until("binary");
 		owner.send({ type: "cancel" });
 		const cancelled = [await owner.until("tts_done"), await owner.until("tts_done")];
-		assert.deepEqual(cancelled.map((m) => [m.id, m.cancelled]).sort(), [["u2", true], ["u3", true]]);
-		for (const [message, code] of [[{ type: "speak", id: "", text: "x" }, "invalid_id"], [{ type: "speak", id: "x", text: "" }, "invalid_text"], [{ type: "dance" }, "invalid_message"], [[1], "invalid_json"]]) {
+		assert.deepEqual(cancelled.map((m) => [m.id, m.cancelled]).sort(), [
+			["u2", true],
+			["u3", true],
+		]);
+		for (const [message, code] of [
+			[{ type: "speak", id: "", text: "x" }, "invalid_id"],
+			[{ type: "speak", id: "x", text: "" }, "invalid_text"],
+			[{ type: "dance" }, "invalid_message"],
+			[[1], "invalid_json"],
+		]) {
 			owner.send(message);
 			assert.equal((await owner.until("error")).code, code);
 		}
@@ -285,15 +406,34 @@ tests.stalled = async () => {
 	const id = `p2-stalled-${process.pid}`;
 	const { hostname, port } = new URL(url);
 	const stuck = connect({ host: hostname, port: Number(port) });
-	const head = { ...headers, Host: "x", Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "X-Room": id, "X-Participant-Id": "stuck", "X-Participant-Role": "guest" };
+	const head = {
+		...headers,
+		Host: "x",
+		Upgrade: "websocket",
+		Connection: "Upgrade",
+		"Sec-WebSocket-Version": "13",
+		"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+		"X-Room": id,
+		"X-Participant-Id": "stuck",
+		"X-Participant-Role": "guest",
+	};
 	stuck.on("error", () => {});
 	stuck.pause();
-	stuck.write(`GET /room HTTP/1.1\r\n${Object.entries(head).map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`);
+	stuck.write(
+		`GET /room HTTP/1.1\r\n${Object.entries(head)
+			.map(([name, value]) => `${name}: ${value}\r\n`)
+			.join("")}\r\n`,
+	);
 	await sleep(300);
 	const owner = room(id, "anna", "owner");
 	assert.equal((await owner.until("welcome")).members.length, 2);
 	// Until the system's own buffers are full, and the room's.
-	for (let n = 0; n < 32; n++) owner.send({ type: "speak", id: `s${n}`, text: "This sentence fills the buffers of somebody who takes nothing. ".repeat(20) });
+	for (let n = 0; n < 32; n++)
+		owner.send({
+			type: "speak",
+			id: `s${n}`,
+			text: "This sentence fills the buffers of somebody who takes nothing. ".repeat(20),
+		});
 	assert.equal((await owner.until("member_left", undefined, 240_000)).member.id, "stuck");
 	owner.send({ type: "cancel" });
 	owner.send({ type: "speak", id: "after", text: "Still here." });

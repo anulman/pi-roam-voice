@@ -1,7 +1,7 @@
 # pi-speech
 
-Speech to text and text to speech on this machine, as one executable: no Python, no libraries, no GPU. It serves Pi
-Roam's voice mode (the voice plugin ships it and runs it), and speaks the same protocol as
+Speech to text and text to speech on this machine, as one executable: no Python, no libraries, no GPU. The voice plugin
+(the folder above) ships it for six systems and runs it. It speaks the same protocol as
 [sts-server](https://github.com/earendil-works/sts-server), the Python service it replaces.
 
 - **Speech to text:** Silero VAD v4 and Parakeet TDT 0.6B v3 (25 European languages).
@@ -11,7 +11,8 @@ Roam's voice mode (the voice plugin ships it and runs it), and speaks the same p
 
 ```sh
 pi-speech download --data ~/.cache/pi-speech
-pi-speech check --data ~/.cache/pi-speech                 # says a sentence and hears it back
+pi-speech check --data ~/.cache/pi-speech                 # says two sentences and hears them back
+pi-speech say --data ~/.cache/pi-speech --out hello.wav "Hello there."
 VOICE_TOKEN=secret PORT=8000 pi-speech serve --data ~/.cache/pi-speech
 ```
 
@@ -90,7 +91,18 @@ VOICE_TOKEN=secret node tests/client.mjs http://127.0.0.1:8000                  
 `crates/server/tests/fixtures/*.py` made the fixtures in the Python service's image: its sentence splits, its detector's
 probabilities and its utterances, which these must equal to the sample.
 
-## Licences of the models
+## Building
 
-Parakeet TDT 0.6B v3 © NVIDIA, CC BY 4.0. Supertonic 3 © Supertone, OpenRAIL-M: its use restrictions pass on to
-whoever uses the voices. Silero VAD © Silero Team, MIT (its weights are in the executable).
+`cargo build --release` for this machine; it needs Rust and a C compiler (for `ring`, the download's TLS). The output goes
+to `../node_modules/.cache/pi-speech`, where a Pi that has the plugin's folder as a source doesn't watch it.
+
+`scripts/cross.sh` builds all six systems on one Linux machine into the plugin's `bin/`, with zig. What people get is
+built by `.github/workflows/speech.yml` instead, on machines of each kind, tried there, and put into the plugin's package
+(`npm run package`, `scripts/package.mjs`). [TRYING.md](TRYING.md): how to try a file on a Mac or a Windows PC.
+
+After a change of dependencies: `node scripts/notices.mjs` (the crates' licences, `../licenses/rust-crates.txt`).
+
+## Licences
+
+The models' and the crates': [../THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). A change of the models' source in
+`crates/engine/src/models.rs` changes that file too.

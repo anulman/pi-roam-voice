@@ -1,0 +1,8 @@
+# Under node_modules, which a Pi watching this folder as a plugin source leaves alone: it would watch every folder of
+# target/ otherwise.
+[build]
+target-dir = "../node_modules/.cache/pi-speech"
+
+# No C runtime to install on Windows.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

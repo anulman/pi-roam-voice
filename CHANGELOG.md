@@ -2,6 +2,9 @@
 
 ### Added
 
+- `THIRD-PARTY-NOTICES.md`: the licences of the voices (Supertonic 3, OpenRAIL-M, whose use restrictions bind whoever
+  uses them), the recognizer (Parakeet, CC BY 4.0) and the libraries.
+
 - The speech service on this machine: the plugin brings its own speech server and the Pi runs it, for Linux, macOS and
   Windows. Choose it in the Speech service's Settings (Where it runs); it downloads its models once (about 1.1 GB) and
   needs no address, token or domain. An address works as before.
@@ -12,6 +15,8 @@
   tools).
 
 ### Changed
+
+- Installed from the `release` branch, which carries the speech server for every system.
 
 - A saved Kokoro or Pocket voice falls back to the default voice where the speech service has only Supertonic.
 

@@ -1,0 +1,41 @@
+# Third-party notices
+
+The plugin's own speech server (`bin/pi-speech-*`, source in `speech/`) uses the models and software below. The two
+large models are not part of this package: the server downloads them from Hugging Face, unchanged, when somebody chooses
+"On this machine". It converts them only in memory.
+
+## Supertonic 3: the voices
+
+© Supertone Inc. The model, its voices and what is made from them are under the **BigScience Open RAIL-M License**
+(18 August 2022), whole in [licenses/supertonic-3-OpenRAIL-M.txt](licenses/supertonic-3-OpenRAIL-M.txt). Taken from
+[Supertone/supertonic-3](https://huggingface.co/Supertone/supertonic-3), commit `3cadd1ee6394adea1bd021217a0e650ede09a323`.
+
+It may be used commercially and for free. **It is subject to the use restrictions of its paragraph 5 and Attachment A,
+and whoever uses these voices, or passes the model on, must keep to them and pass them on.** In short, not: against the
+law; to harm or exploit minors or others; to spread falsehoods meant to harm; to defame or harass; to imitate a person
+without their consent; to discriminate; to decide automatically about somebody's rights; to give medical advice or
+interpret medical results; for law enforcement, justice, immigration or asylum; and not to publish what it says without
+saying that a machine made it. The licence's own words count, not this summary.
+
+## Parakeet TDT 0.6B v3: speech to text
+
+"[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)" by NVIDIA Corporation, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: exported to ONNX and quantized to 8 bits by the
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project, taken from
+[csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8),
+commit `2bda32ec70b097a55adaa07d9a7173915b43cc78`. It comes as it is, without warranties (section 5 of the licence).
+NVIDIA does not endorse this plugin.
+
+## Silero VAD v4: where speech begins and ends
+
+© 2020-present Silero Team, MIT: [licenses/silero-vad-MIT.txt](licenses/silero-vad-MIT.txt). Its weights, exported by
+sherpa-onnx, are inside the executables.
+
+## Rust crates
+
+Linked into the executables: [licenses/rust-crates.txt](licenses/rust-crates.txt), each with its licence.
+
+## From Python packages the server replaces
+
+How text is prepared for Supertonic and split into sentences follows Supertone's
+[supertonic](https://github.com/supertone-inc/supertonic) (MIT, © 2025 Supertone Inc.).

@@ -223,6 +223,9 @@ it("says why it failed", async () => {
 it("shows an address and its token elsewhere, and offers this machine only where the plugin has a server for it", async () => {
 	const { p } = await speechSettings(false, {});
 	await p.screen.findByText("At an address");
+	// Before anybody chooses this machine: what the voices' licence asks of them.
+	const licence = await p.screen.findByRole("link", { name: "Its licence (OpenRAIL-M)" });
+	assert.match(licence.getAttribute("href") ?? "", /3cadd1ee6394adea1bd021217a0e650ede09a323\/LICENSE$/);
 	assert.ok(document.querySelector("[data-speech-address]"));
 	assert.equal(document.querySelector("[data-speech-own]"), null);
 	await page?.close(context);

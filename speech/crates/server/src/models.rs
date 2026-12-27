@@ -119,6 +119,9 @@ impl Models {
         fs::create_dir_all(&self.dir).with_context(|| format!("making {}", self.dir.display()))?;
         let lock = File::create(self.dir.join(".download.lock"))?;
         lock.lock().context("waiting for another download into this folder")?;
+        // Deprecated for want of post-quantum key exchange: public files, checked by their hash, need none.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default(); // fails when it is already
         // Another server may have finished while this one waited.
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))

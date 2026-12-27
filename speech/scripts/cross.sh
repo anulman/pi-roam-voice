@@ -1,15 +1,16 @@
 #!/bin/bash
-# Builds pi-speech for every system on one Linux machine, into dist/ (as the plugin's bin/ wants them). For trying out:
-# what ships is built and tried by CI on machines of each kind (.github/workflows/build.yml).
+# Builds pi-speech for every system on one Linux machine, into the plugin's bin/ (or $OUT). For trying out: what ships is
+# built and tried by CI on machines of each kind (.github/workflows/speech.yml).
 # Needs rustup and zig (https://ziglang.org, 0.13 or newer), which stands in for each system's C compiler and libraries.
-# scripts/cross.sh [name ...]   linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64 windows-arm64
+# speech/scripts/cross.sh [name ...]   linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64 windows-arm64
 set -euo pipefail
 cd "$(dirname "$0")/.."
-root=$PWD
+out=${OUT:-$PWD/../bin}
+target_dir=$(cargo metadata --no-deps --format-version 1 | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 zig=$(command -v "${ZIG:-zig}")
 zig_lib=$("$zig" env | grep -oE '"?\.?lib_dir"?[ :=]+"[^"]+' | sed 's/.*"//')
-work=$root/target/cross
-mkdir -p "$work/mac/usr/lib" dist
+work=$target_dir/cross
+mkdir -p "$work/mac/usr/lib" "$out"
 command -v cargo-zigbuild > /dev/null || cargo install --locked cargo-zigbuild
 
 # macOS: Rust's own lld and zig's list of what the system library has. zig's linker crashes on this program (0.13 to 0.15).
@@ -26,7 +27,7 @@ for arg in "\$@"; do
 		*) args+=("\$arg") ;;
 	esac
 done
-exec "$lld" -flavor darwin -syslibroot "$work/mac" -platform_version macos 11.0 14.0 "\${args[@]}"
+exec "$lld" -flavor darwin -syslibroot "$work/mac" -platform_version macos 11.0 14.0 -adhoc_codesign "\${args[@]}"
 EOF
 printf '#!/bin/bash\nexec "%s" cc -target "$ZIG_TARGET" -fno-sanitize=undefined "$@"\n' "$zig" > "$work/mac-cc"
 chmod +x "$work/mac-link" "$work/mac-cc"
@@ -43,7 +44,7 @@ build() {
 		*) CARGO_ZIGBUILD_ZIG_PATH=$zig cargo zigbuild --release --locked --target "$target" -p pi-speech ;;
 	esac
 	[[ $name == windows-* ]] && file=pi-speech.exe
-	cp "target/$target/release/$file" "dist/pi-speech-$name${file#pi-speech}"
+	install -m 755 "$target_dir/$target/release/$file" "$out/pi-speech-$name${file#pi-speech}"
 }
 
 declare -A targets=(
@@ -53,4 +54,4 @@ declare -A targets=(
 )
 if [ $# = 0 ]; then set -- "${!targets[@]}"; fi
 for name in "$@"; do build "$name" "${targets[$name]}"; done
-ls -l dist
+ls -l "$out"

@@ -12,6 +12,10 @@ export const messages = voicePlugin.messages({
 		whereHint: "On this machine: speech stays on it. It downloads about 1 GB once.",
 		whereHere: "On this machine",
 		whereAddress: "At an address",
+		licenceTerms:
+			"On this machine, the voices are Supertonic 3 by Supertone: whoever uses them must keep to its licence's use restrictions.",
+		licenceVoices: "Its licence (OpenRAIL-M)",
+		licenceRecognizer: "Speech to text: Parakeet by NVIDIA, CC BY 4.0",
 		ownState: "State",
 		ownStarting: "Starting",
 		ownDownloading: (percent: number, gigabytes: string) => `Downloading: ${percent} % of ${gigabytes} GB`,
@@ -80,6 +84,10 @@ export const messages = voicePlugin.messages({
 		whereHint: "Auf dieser Maschine: Gesprochenes bleibt dort. Lädt einmal etwa 1 GB herunter.",
 		whereHere: "Auf dieser Maschine",
 		whereAddress: "An einer Adresse",
+		licenceTerms:
+			"Auf dieser Maschine sind die Stimmen Supertonic 3 von Supertone: Wer sie nutzt, muss sich an die Nutzungsbeschränkungen der Lizenz halten.",
+		licenceVoices: "Die Lizenz (OpenRAIL-M)",
+		licenceRecognizer: "Spracherkennung: Parakeet von NVIDIA, CC BY 4.0",
 		ownState: "Zustand",
 		ownStarting: "Startet",
 		ownDownloading: (percent: number, gigabytes: string) => `Lädt herunter: ${percent} % von ${gigabytes} GB`,

@@ -8,6 +8,7 @@ import {
 	ErrorLine,
 	PickRow,
 	RowList,
+	RowNote,
 	type ThingSettingsProps,
 	useAction,
 	useHeld,
@@ -29,6 +30,13 @@ export const SETTINGS_READ = ["url", "tokenSet", "own", "ownProgress"] as const;
 
 /** What the part reads of the service: its voices and why it doesn't answer. */
 const SERVICE_READ = ["voices", "failure"] as const;
+
+/** The voices' licence, of the very files the server here downloads. */
+const VOICES_LICENCE =
+	"https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE";
+
+/** The recognizer, whose licence asks for its name and maker. */
+const RECOGNIZER = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
 
 /** The service's one object. */
 const NO_PARAMS = {};
@@ -67,6 +75,18 @@ export function SpeechSettings({ held, readOnly }: ThingSettingsProps<typeof Spe
 				/>
 			) : null}
 			<ErrorLine text={action.error} />
+			{ownProgress.supported || own ? (
+				<RowNote data={{ "data-speech-licences": "" }}>
+					{t("licenceTerms")}{" "}
+					<a href={VOICES_LICENCE} rel="noopener" target="_blank">
+						{t("licenceVoices")}
+					</a>
+					{" · "}
+					<a href={RECOGNIZER} rel="noopener" target="_blank">
+						{t("licenceRecognizer")}
+					</a>
+				</RowNote>
+			) : null}
 			{own ? (
 				<ValueRow
 					data={{ "data-speech-own": ownProgress.phase }}

@@ -28,11 +28,15 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 ## Install
 
 Needs Pi Roam 1.13 or newer. Into a running Pi: **Add plugin** on the Plugins page with this repository's address
-(`https://github.com/badlogic/pi-roam-voice`), or from a terminal on the Pi's machine:
+(`https://github.com/badlogic/pi-roam-voice@release`), or from a terminal on the Pi's machine:
 
 ```sh
-pi-roam plugin install https://github.com/badlogic/pi-roam-voice
+pi-roam plugin install https://github.com/badlogic/pi-roam-voice@release
 ```
+
+The `release` branch is the plugin with its speech server for every system, made by CI at each release. `main` is the
+source: without the executables, so there the speech service can only be at an address, until you build one
+(`speech/README.md`).
 
 The plugin has no runtime dependencies (Pi Roam, React and Elanor are the running Pi's). Its `devDependencies` point
 at a local release of Pi Roam (`file:` tarballs on the author's machine), for checking and testing only. To develop it
@@ -58,6 +62,9 @@ Supertonic 3; CPU only). Nothing else to install, no address, no token, no domai
 - It holds the models in memory (about 1.2 GB) only while voice mode is in use, and 10 minutes after.
 - What you say never leaves the machine the Pi runs on.
 - Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer an address only.
+- **The voices' licence binds who uses them.** Supertonic 3 is free, also commercially, under OpenRAIL-M: among its use
+  restrictions are no medical advice, no imitating people without consent, and saying that a machine speaks where its
+  speech is published. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has it whole, with Parakeet's (CC BY 4.0, NVIDIA).
 
 **At an address.** The same server, or [sts-server](https://github.com/earendil-works/sts-server), on another machine:
 for a Pi on a small one. Voice mode uses its `/room` WebSocket, `GET /voices` and `POST /speak`, each with `Authorization:
@@ -142,7 +149,10 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | `contract.ts` | the Speech service kind, the speech service tools, `VoiceService`, `VoiceMode`, the preferences, the routes |
 | `store.ts` | the speech service's address and token handle, and whether it runs on this machine |
 | `own-process.ts`, `own-speech.ts` | the plugin's own speech server: kept running, its download followed |
-| `bin/` | `pi-speech` for each system (`pi-speech-<system>-<arch>`), built by its repository's CI |
+| `speech/` | the source of the plugin's own speech server, in Rust |
+| `bin/` | that server for each system (`pi-speech-<system>-<arch>`), built from it: not in git, but on the `release` branch |
+| `scripts/package.mjs` | the package people install: the plugin, `bin/` and the notices |
+| `THIRD-PARTY-NOTICES.md`, `licenses/` | the models' and libraries' licences |
 | `speech.ts` | the kind's server, the service's voices, the token drop, `VoiceService` |
 | `bridge.ts` | the voice room's socket, bridged to the service's `/room` |
 | `routes.ts` | a voice's sample, the voice log, the token drop's address |
@@ -162,6 +172,8 @@ npm run format
 npm run check
 npm test
 npm run test:page
+speech/scripts/cross.sh   # the speech server for every system into bin/ (needs Rust and zig)
+npm run package -- /tmp/voice   # the plugin as it is installed
 # the round trip through the bridge against the real speech service (the token read from the file, never printed):
 BADLOGIC_VOICE_REAL=~/voice.mariozechner.at/.env node --import @earendil-works/pi-roam/v1/testing/register --test test/e2e.test.ts
 ```

@@ -1,0 +1,171 @@
+# The plugin's own speech server (speech/), built for every system the plugin ships it for. Each file then says two
+# sentences and hears them back on a machine of its kind, and serves the whole API to the client test. All six go into
+# the package people install (scripts/package.mjs), an artifact of every run.
+#
+# A tag v<version> also publishes it: a commit of the package, and nothing else, on the `release` branch, which is what
+# is installed (`https://github.com/badlogic/pi-roam-voice@release`). A Pi fetches one commit whole, so the executables
+# have to be in it; the branches people work on stay without them.
+name: Speech server
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speech-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one file for every Linux, whatever its libc.
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
+          - { runner: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64 }
+          # Tried on Apple silicon through Rosetta: that it works, not how fast it is.
+          - { runner: macos-latest, target: x86_64-apple-darwin, name: darwin-x64, rosetta: true }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64, exe: .exe }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows-arm64, exe: .exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: speech
+    env:
+      FILE: pi-speech-${{ matrix.name }}${{ matrix.exe }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - name: Install musl
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - name: Install Rosetta
+        if: matrix.rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
+      # ring's assembly for Windows on ARM needs clang.
+      - name: Find clang
+        if: matrix.name == 'windows-arm64'
+        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+
+      - name: Test
+        run: cargo test --release --locked --target ${{ matrix.target }}
+      - name: Build
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} -p pi-speech
+          mkdir -p ../bin
+          cp "../node_modules/.cache/pi-speech/${{ matrix.target }}/release/pi-speech${{ matrix.exe }}" "../bin/$FILE"
+      - name: Sign for this machine
+        if: runner.os == 'macOS'
+        # Ad hoc: Apple silicon runs nothing unsigned. Not a developer's signature.
+        run: codesign --force --sign - "../bin/$FILE" && codesign --verify --strict --verbose "../bin/$FILE"
+      - name: Needs nothing installed
+        run: |
+          ls -l "../bin/$FILE"
+          case "$FILE" in
+            *linux*) if ldd "../bin/$FILE" 2>&1 | grep '=>'; then exit 1; fi ;;
+            *darwin*) if otool -L "../bin/$FILE" | tail -n +2 | grep -v -E '^\s+(/usr/lib/|/System/)'; then exit 1; fi ;;
+          esac
+
+      - name: Cache the models
+        uses: actions/cache@v4
+        with:
+          path: speech/models
+          key: speech-models-${{ hashFiles('speech/crates/engine/src/models.rs') }}
+          enableCrossOsArchive: true
+      - name: Download the models
+        run: ../bin/$FILE download --data models
+      - name: Say something and hear it
+        run: ../bin/$FILE check --data models
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - name: The whole API
+        env:
+          VOICE_TOKEN: test
+          PORT: '18012'
+        run: |
+          "../bin/$FILE" serve --data models &
+          server=$!
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:18012/health && break; sleep 0.5; done
+          node tests/client.mjs http://127.0.0.1:18012
+          kill $server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-speech-${{ matrix.name }}
+          path: bin/
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: Package
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pi-speech-*
+          path: bin
+          merge-multiple: true
+      - name: The crates' licences are up to date
+        run: rustup default stable && node speech/scripts/notices.mjs --check
+      - name: The tag names the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: node scripts/package.mjs package
+      # A tar keeps the executable bits, an artifact doesn't.
+      - run: tar -czf package.tar.gz -C package .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: package.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # Only this job may write, and it runs nothing of the repository's.
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - name: Put the package on the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q release && cd release
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git remote add origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          if git fetch -q --depth 1 origin release; then git reset -q --soft FETCH_HEAD; fi
+          tar -xzf ../package.tar.gz
+          git add --all --force
+          git commit -qm "$GITHUB_REF_NAME, from $GITHUB_SHA"
+          git push origin HEAD:refs/heads/release

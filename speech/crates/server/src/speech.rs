@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, Mutex as FairMutex, Semaphore};
 
 pub const NOT_READY: &str = "the speech models are not downloaded yet";
 const GAP: f32 = 0.25; // seconds between sentences
-const DEFAULT_SPEED: f32 = 1.05;
+pub const DEFAULT_SPEED: f32 = 1.05;
 const WARM: Duration = Duration::from_secs(120);
 /// The most audio decoded ahead of an utterance's end: longer ones are split by the detector.
 const MAX_AHEAD: usize = 30 * crate::segmenter::RATE;
@@ -184,14 +184,11 @@ impl Speech {
                     break;
                 }
                 // The pause goes out with the sentence's first chunk.
-                let mut gap = if index == 0 { 0 } else { (SAMPLE_RATE as f32 * GAP) as usize };
+                let mut gap = if index == 0 { 0 } else { gap() };
                 let sentence = Sentence { text, voice: say.voice, speed: say.speed.unwrap_or(DEFAULT_SPEED), language: say.language, seed: None };
                 tts.say(&sentence, &stop, &mut |samples| {
                     if !samples.is_empty() && !stop.load(Ordering::Relaxed) {
-                        let mut pcm = vec![0; std::mem::take(&mut gap) * 2];
-                        pcm.reserve(samples.len() * 2);
-                        pcm.extend(samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()));
-                        let _ = chunks.send(pcm);
+                        let _ = chunks.send(pcm16(samples, std::mem::take(&mut gap)));
                     }
                 })?;
             }
@@ -274,6 +271,19 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         self.forget();
     }
+}
+
+/// Samples of the pause between sentences.
+pub fn gap() -> usize {
+    (SAMPLE_RATE as f32 * GAP) as usize
+}
+
+/// `samples` as 16-bit PCM, after `gap` silent ones.
+pub fn pcm16(samples: &[f32], gap: usize) -> Vec<u8> {
+    let mut pcm = vec![0; gap * 2];
+    pcm.reserve(samples.len() * 2);
+    pcm.extend(samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()));
+    pcm
 }
 
 fn timed<T>(what: &str, load: impl FnOnce() -> Result<T>) -> Result<T> {
