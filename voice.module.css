@@ -114,15 +114,23 @@
 	color: var(--semantic-color-text-negative);
 }
 
+/* How far the setup is, under the composer. */
+.going {
+	font-size: 0.8125rem;
+	color: var(--semantic-color-text-secondary);
+}
+
 /* The download's share as a ring around the microphone; it breathes while the server starts. */
 .ring {
 	position: absolute;
 	inset: 2px;
 	border-radius: 50%;
 	pointer-events: none;
-	background: conic-gradient(var(--semantic-color-text-link, #5b6cff) calc(var(--percent) * 1%), transparent 0);
+	background: conic-gradient(
+		var(--semantic-color-text-link, #5b6cff) calc(var(--percent) * 1%),
+		color-mix(in srgb, currentColor 18%, transparent) 0
+	);
 	mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
-	box-shadow: none;
 }
 
 .ring[data-state="starting"] {

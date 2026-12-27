@@ -20,7 +20,7 @@ export const messages = voicePlugin.messages({
 		setUp: "Accept and download 1.1 GB",
 		setupTitle: "Set up voice mode",
 		setupWhat:
-			"Voice mode needs its voices and its speech recognizer: 1.1 GB, downloaded once and kept in this Pi's data folder, on its machine.",
+			"Voice mode needs its voices and its speech recognizer: 1.1 GB, downloaded once and kept in this Pi's cache folder on its machine.",
 		setupPrivate: "What you say is turned into text on that machine. No outside speech service hears it.",
 		setupLicence:
 			"The voices are Supertonic 3 by Supertone, under the OpenRAIL-M licence. In short, nobody may use them to:",
@@ -140,7 +140,7 @@ export const messages = voicePlugin.messages({
 		setUp: "Zustimmen und 1,1 GB herunterladen",
 		setupTitle: "Sprachmodus einrichten",
 		setupWhat:
-			"Der Sprachmodus braucht seine Stimmen und seine Spracherkennung: 1,1 GB, einmal heruntergeladen und im Datenordner dieses Pi auf seiner Maschine behalten.",
+			"Der Sprachmodus braucht seine Stimmen und seine Spracherkennung: 1,1 GB, einmal heruntergeladen und im Cache-Ordner dieses Pi auf seiner Maschine behalten.",
 		setupPrivate: "Was du sagst, wird auf dieser Maschine zu Text. Kein fremder Sprachdienst hört es.",
 		setupLicence:
 			"Die Stimmen sind Supertonic 3 von Supertone, unter der Lizenz OpenRAIL-M. Kurz gesagt darf niemand sie nutzen, um:",
