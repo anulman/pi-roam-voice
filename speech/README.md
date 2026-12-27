@@ -1,0 +1,96 @@
+# pi-speech
+
+Speech to text and text to speech on this machine, as one executable: no Python, no libraries, no GPU. It serves Pi
+Roam's voice mode (the voice plugin ships it and runs it), and speaks the same protocol as
+[sts-server](https://github.com/earendil-works/sts-server), the Python service it replaces.
+
+- **Speech to text:** Silero VAD v4 and Parakeet TDT 0.6B v3 (25 European languages).
+- **Text to speech:** Supertonic 3 (10 voices, 31 languages).
+- **Models** are downloaded once into a data folder, about 1.1 GB, each file checked against its SHA-256; a download
+  that broke goes on where it stopped.
+
+```sh
+pi-speech download --data ~/.cache/pi-speech
+pi-speech check --data ~/.cache/pi-speech                 # says a sentence and hears it back
+VOICE_TOKEN=secret PORT=8000 pi-speech serve --data ~/.cache/pi-speech
+```
+
+It listens on 127.0.0.1 unless `HOST` says otherwise. `PORT=0` takes a free port; the first line on standard output says
+which: `{"listening": 43127}`. With `--with-parent` it ends when its standard input closes, so it never outlives the
+program that started it, however that one ended.
+
+## How it stays quick
+
+- **The text is there when you stop.** An utterance ends a whole pause after its last word (0.8 s). Where it will be cut
+  is known as soon as the silence begins, so it is decoded in the first 0.2 s of the pause and the text goes out the
+  moment the pause is over. It is used only when the utterance has exactly the samples that were decoded.
+- **No cold start from swap.** Idle for 10 minutes (`VOICE_IDLE_S`) it frees the models, so nothing of them can be
+  swapped out. A connection loads them again before anybody has spoken, and while someone is connected a tiny run every
+  two minutes keeps them in memory.
+
+## API
+
+Every request needs `Authorization: Bearer $VOICE_TOKEN`, but `GET /health`.
+
+| | |
+| --- | --- |
+| `GET /health` | `{"ok": true}` |
+| `GET /voices` | the engine, its voices (`supertonic-F1`, the default, to `supertonic-M5`) and languages |
+| `POST /speak` | `{"text", "voice"?, "engine"?, "speed"?, "language"?}` to `audio/wav`, 44.1 kHz mono; `speed` 0.5 to 2 (1.05); at most 2000 characters |
+| `WS /speak/stream` | the same requests in order, streamed while they are made; can be cancelled |
+| `WS /listen[?silence=]` | 16 kHz mono PCM16 in; `speech_start`, `speech_end`, `final` out |
+| `WS /room[?silence=]` | a voice room: one owner whose speech everyone hears, microphones relayed, interim texts |
+| `GET /models` | `{"state": "missing" \| "downloading" \| "ready" \| "failed", "done", "total", "error"}`, bytes |
+| `POST /models/download` | starts the download (`202`, then as `GET /models`) |
+
+Without models `/listen` and `/room` answer 503 `{"code": "not_ready"}` and `/speak` fails with a message.
+
+**`/speak/stream`.** Client: `{"type": "speak", "id", "text", …}`, `{"type": "cancel", "id"?}` (no id: all). Server:
+`ready`; per request `start {id, engine, voice, language, sampleRate}`, binary chunks (1 byte: the id's length; the id;
+PCM16LE), then `done {id, cancelled, firstChunkMs, ms, audioMs}` or `error {id?, error}`. Ids: `[A-Za-z0-9_-]{1,64}`.
+
+**`/listen`.** Client: binary microphone frames; `{"type": "reset"}`; `{"type": "vad", "silence"}`: the pause that ends an
+utterance, 0.3 to 2 s, from the next one on. Server: `ready {sampleRate, silence}`, `speech_start`, `speech_end`,
+`final {text, ms}`, `vad {silence}`, `error`. An utterance keeps 750 ms before the detected speech, and ends by itself
+when no audio came for the pause and 0.3 s more.
+
+**`/room`.** Who connects is said by headers the caller sets, trusted because of the token: `X-Room`
+(`p2-[A-Za-z0-9_-]{3,160}`), `X-Participant-Id`, `X-Participant-Name` (percent-encoded), `X-Participant-Role` (`owner` or
+`guest`).
+
+- Client: microphone frames (at most 16000 bytes, in real time and 2 s ahead), `reset`, `vad` as above; the owner also
+  `config {voice?, engine?, speed?, language?}`, `speak {id, text}` (an id is said once, whoever repeats it), `cancel {id?}`.
+- Server: `welcome {room, you, members, tts, current, micSampleRate, limits}`, `member_joined`, `member_updated`,
+  `member_left`, `config`, `speak_ack {id, duplicate}`, `tts_start`, `tts_done {id, cancelled}`, `tts_error`,
+  `talking {participant, on}`; to the one who speaks `speech_start`, `interim {text, ms}` (the words so far, every 0.4 s
+  over the first 6 s), `speech_end`, `final`; `error {code, message, id?}`.
+- Binary: `kind u8, n u8, id, a zero when 2 + n is odd, PCM16LE`. Kind 1: the agent's speech, `id` the utterance. Kind 2: a
+  person's microphone at 16 kHz, `id` the participant; never to their own connections.
+- Closes: 1008 a microphone faster than real time for 10 s; 1009 a frame over 64 KB; 1013 too slow (4 MB waiting, or
+  nothing taken for 10 s), or full.
+
+Settings from the environment: `VOICE_VAD_THRESHOLD` (0.5), `VOICE_VAD_SILENCE` (0.8), `VOICE_VAD_MIN_SPEECH` (0.15),
+`VOICE_VAD_PREROLL_MS` (750), `VOICE_INTERIM_MS` (400; 0: none), `VOICE_INTERIM_MAX_S` (6), `VOICE_ROOM_MAX_ROOMS`,
+`_CONNECTIONS`, `_TOTAL_CONNECTIONS`, `_PUBLISHERS`, `_PENDING`, `_BACKLOG_BYTES`, `VOICE_ROOM_HUMAN_QUEUE_S`,
+`VOICE_ROOM_SEND_TIMEOUT_S`.
+
+## Code
+
+- `crates/engine`: the models. The server knows `src/lib.rs` only: say a sentence, transcribe samples.
+- `crates/server`: everything else. `segmenter.rs` cuts utterances, `vad.rs` hears speech, `speech.rs` loads, unloads and
+  decodes ahead, `rooms.rs`, `listen.rs`, `stream.rs` and `api.rs` serve, `socket.rs` is one client's queue, `models.rs`
+  downloads.
+
+```sh
+cargo test --release                                                                # no models needed
+PI_SPEECH_MODELS=~/.cache/pi-speech cargo test --release -- --include-ignored        # with the voices and the recognizer
+VOICE_TOKEN=secret node tests/client.mjs http://127.0.0.1:8000                      # the whole API, against any server of it
+```
+
+`crates/server/tests/fixtures/*.py` made the fixtures in the Python service's image: its sentence splits, its detector's
+probabilities and its utterances, which these must equal to the sample.
+
+## Licences of the models
+
+Parakeet TDT 0.6B v3 © NVIDIA, CC BY 4.0. Supertonic 3 © Supertone, OpenRAIL-M: its use restrictions pass on to
+whoever uses the voices. Silero VAD © Silero Team, MIT (its weights are in the executable).

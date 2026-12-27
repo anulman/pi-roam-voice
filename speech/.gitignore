@@ -1,0 +1,6 @@
+/target*
+/models
+*.wav
+.env
+/crates/server/tests/fixtures/more*
+/dist

@@ -1,0 +1,127 @@
+# Builds pi-speech for every system the plugin ships it for, and has each one say a sentence and hear it back on a
+# machine of its own kind; then the whole API through the client test. The artifact `pi-speech-bin` holds the files as
+# the plugin's `bin/` wants them, with SHA256SUMS.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one file for every Linux, whatever its libc.
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
+          - { runner: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64 }
+          # Runs on Apple silicon through Rosetta: that it works, not how fast it is.
+          - { runner: macos-latest, target: x86_64-apple-darwin, name: darwin-x64, rosetta: true }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64, exe: .exe }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows-arm64, exe: .exe }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # No C runtime to install on Windows.
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+      FILE: pi-speech-${{ matrix.name }}${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add ${{ matrix.target }}
+
+      - name: Install musl
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+
+      - name: Install Rosetta
+        if: matrix.rosetta
+        run: softwareupdate --install-rosetta --agree-to-license
+
+      - name: Test
+        run: cargo test --release --locked --target ${{ matrix.target }}
+
+      - name: Build
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} -p pi-speech
+          mkdir -p bin
+          cp "target/${{ matrix.target }}/release/pi-speech${{ matrix.exe }}" "bin/$FILE"
+          ls -l bin
+
+      - name: Needs nothing installed
+        run: |
+          case "${{ matrix.name }}" in
+            linux-*) if ldd "bin/$FILE" 2>&1 | grep -q '=>'; then ldd "bin/$FILE"; exit 1; fi ;;
+            darwin-*)
+              codesign --verify --verbose "bin/$FILE" # Rust's linker signs it ad hoc; Apple silicon runs nothing unsigned.
+              if otool -L "bin/$FILE" | tail -n +2 | grep -v -E '^\s+(/usr/lib/|/System/)'; then exit 1; fi ;;
+          esac
+
+      - name: Cache the models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ hashFiles('crates/engine/src/**') }}
+          restore-keys: models-
+          enableCrossOsArchive: true
+
+      - name: Download the models
+        run: ./bin/$FILE download --data models
+
+      - name: Say a sentence and hear it back
+        run: ./bin/$FILE check --data models
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: The whole API
+        env:
+          VOICE_TOKEN: test
+          PORT: "18012"
+        run: |
+          ./bin/$FILE serve --data models &
+          server=$!
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:18012/health && break; sleep 0.5; done
+          node tests/client.mjs http://127.0.0.1:18012
+          kill $server
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: bin/
+          if-no-files-found: error
+
+  collect:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: bin
+          merge-multiple: true
+      - run: cd bin && chmod +x * && sha256sum * | tee SHA256SUMS && test "$(ls | wc -l)" = 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-speech-bin
+          path: bin/
