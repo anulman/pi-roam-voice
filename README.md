@@ -166,6 +166,7 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | `voice-setup.tsx` | the first tap's sheet: the licence, the download, a failure |
 | `voice-settings.tsx` | the Voice section of the person's settings |
 | `licences.ts` | where the licences are read |
+| `trouble.tsx` | why a setup failed, in a sentence, the system's words folded |
 | `speech-settings.tsx`, `speech-failure.tsx`, `autosave-row.tsx` | the Speech service's Settings part, and why it can't be used |
 | `choice.ts`, `page-fetch.ts` | a voice against the server's offer; samples and the voice log from the page |
 | `voice/` | p2's voice pipeline, ported |

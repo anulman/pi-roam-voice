@@ -52,6 +52,11 @@ export const messages = voicePlugin.messages({
 		setupFailedReader:
 			"It tries again by itself. If it stays like this, an admin of this Pi can look at it in Global's Settings under Speech service.",
 		setupRetry: "Try again",
+		troubleSpace: "There isn't enough free space on this Pi's machine: the download needs 1.1 GB.",
+		troubleConnection: "The download couldn't be reached, or the connection broke. Is this Pi's machine online?",
+		troubleChecksum: "A file arrived damaged. It was thrown away and will be downloaded again.",
+		troubleOther: "Something went wrong.",
+		troubleDetails: "Details",
 		setUpHint:
 			"Voice mode needs a speech server. It comes with this plugin and downloads its voices and its recognizer once, 1.1 GB. What you say stays on this machine.",
 		licenceTerms:
@@ -173,6 +178,12 @@ export const messages = voicePlugin.messages({
 		setupFailedReader:
 			"Es wird von selbst wieder versucht. Bleibt es so, kann ein Admin dieses Pi in den Einstellungen von Global unter Sprachdienst nachsehen.",
 		setupRetry: "Noch einmal versuchen",
+		troubleSpace: "Auf der Maschine dieses Pi ist nicht genug Platz: Der Download braucht 1,1 GB.",
+		troubleConnection:
+			"Der Download war nicht erreichbar, oder die Verbindung brach ab. Ist die Maschine dieses Pi online?",
+		troubleChecksum: "Eine Datei kam beschädigt an. Sie wurde verworfen und wird neu heruntergeladen.",
+		troubleOther: "Etwas ist schiefgegangen.",
+		troubleDetails: "Details",
 		setUpHint:
 			"Der Sprachmodus braucht einen Sprachserver. Er kommt mit diesem Plugin und lädt seine Stimmen und seine Spracherkennung einmal herunter, 1,1 GB. Was du sagst, bleibt auf dieser Maschine.",
 		licenceTerms:

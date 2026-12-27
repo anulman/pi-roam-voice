@@ -8,6 +8,7 @@ import { ErrorLine, type Held, SheetFrame, useAction, useHeld, useMessages } fro
 import { type Setup, VoiceService } from "./contract.ts";
 import { VOICES_LICENCE } from "./licences.ts";
 import { messages } from "./messages.ts";
+import { TroubleText } from "./trouble.tsx";
 import styles from "./voice.module.css";
 
 /** What the sheet reads of the speech service: how far it is set up, and whether the reader may set it up. */
@@ -103,8 +104,8 @@ function Sheet({
 					<Text>{state === "failed" ? t("setupFailedReader") : t("setupReader")}</Text>
 				) : state === "failed" ? (
 					<>
+						<TroubleText problem={setup.problem ?? ""} />
 						<Text>{t("setupFailedHint")}</Text>
-						<ErrorLine text={setup.problem ?? undefined} />
 					</>
 				) : (
 					<Terms />

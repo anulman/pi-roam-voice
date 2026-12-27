@@ -23,6 +23,7 @@ import { type OwnProgress, type SpeechKind, VoiceService } from "./contract.ts";
 import { RECOGNIZER, VOICES_LICENCE } from "./licences.ts";
 import { messages } from "./messages.ts";
 import { useFailureText } from "./speech-failure.tsx";
+import { TroubleText } from "./trouble.tsx";
 
 /** An address the service is reached at. */
 const ADDRESS = /^https?:\/\/[^\s/]+(\/\S*)?$/;
@@ -103,12 +104,12 @@ function Here({ held, readOnly }: Props) {
 	if (asked)
 		return (
 			<>
-				<ValueRow
-					data={{ "data-speech-own": ownProgress.phase }}
-					description={ownProgress.problem ?? undefined}
-					label={t("ownState")}
-					value={state}
-				/>
+				<ValueRow data={{ "data-speech-own": ownProgress.phase }} label={t("ownState")} value={state} />
+				{ownProgress.problem === null ? null : (
+					<RowNote>
+						<TroubleText problem={ownProgress.problem} />
+					</RowNote>
+				)}
 				{ownProgress.phase === "ready" ? <ServerRow /> : null}
 			</>
 		);

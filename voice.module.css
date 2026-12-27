@@ -138,6 +138,26 @@
 	animation: breathe 1.2s ease-in-out infinite;
 }
 
+/* Why it couldn't be set up; the system's words under Details. */
+.trouble {
+	color: var(--semantic-color-text-negative);
+}
+
+.trouble > details {
+	margin-block-start: 0.4em;
+	font-size: 0.8125rem;
+	color: var(--semantic-color-text-secondary);
+}
+
+.trouble summary {
+	padding-block: 0.4em;
+	cursor: pointer;
+}
+
+.trouble code {
+	overflow-wrap: anywhere;
+}
+
 /* The setup's sheet. */
 .setup {
 	display: flex;

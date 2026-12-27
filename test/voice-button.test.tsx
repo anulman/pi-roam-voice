@@ -27,6 +27,7 @@ import {
 } from "../contract.ts";
 import { voicesOf } from "../speech.ts";
 import { SpeechSettings } from "../speech-settings.tsx";
+import { troubleOf } from "../trouble.tsx";
 import { forgetAll, VoiceButton, VoiceStatus } from "../voice-button.tsx";
 import { VoiceSection } from "../voice-settings.tsx";
 import { tapOf } from "../voice-setup.tsx";
@@ -272,6 +273,7 @@ it("says how far this machine's speech server is, then what runs", async () => {
 it("says why it failed", async () => {
 	const { p } = await speechSettings({ own: true }, { phase: "failed", problem: "no space left" });
 	await p.screen.findByText("Failed; trying again");
+	await p.screen.findByText(/isn't enough free space/);
 	await p.screen.findByText("no space left");
 });
 
@@ -402,11 +404,17 @@ it("says at once when the microphone is refused, while the download goes on", as
 it("says a failure and tries again; one who can't manage it reads who can", async () => {
 	const mic = microphone(true);
 	try {
-		const setup = standInValue<JsonValue>(value(setupAt("failed", { problem: "no space left" })));
+		const setup = standInValue<JsonValue>(
+			value(setupAt("failed", { problem: "making /x: No space left on device (os error 28)" })),
+		);
 		const p = await open([service(false, null, { setup }), worker(["read", "send", "stop"])]);
 		p.render(<Composer />);
 		await p.user.click(await p.screen.findByRole("button", { name: "Voice mode couldn't be set up" }));
-		await p.screen.findByText("no space left");
+		await p.screen.findByText(/isn't enough free space/);
+		const details = (await p.screen.findByText("making /x: No space left on device (os error 28)")).closest(
+			"details",
+		);
+		assert.equal(details?.open, false, "the system's words are folded");
 		await p.user.click(await p.screen.findByRole("button", { name: "Try again" }));
 		await waitFor(() => assert.ok(p.log.calls.some((call) => call.method === "setUp")));
 		await page?.close(context);
@@ -423,6 +431,25 @@ it("says a failure and tries again; one who can't manage it reads who can", asyn
 	} finally {
 		mic.restore();
 	}
+});
+
+it("knows what a failure is about", () => {
+	for (const [problem, trouble] of [
+		["downloading a/b.onnx: io: failed to lookup address information: Try again", "connection"],
+		["downloading a/b.onnx: the server answered 503 Service Unavailable", "connection"],
+		["downloading a/b.onnx: the connection ended early", "connection"],
+		["downloading a/b.onnx: Der angeforderte Name ist ungültig. (os error 11001)", "connection"],
+		["downloading a/b.onnx: Host is down (os error 112)", "connection"],
+		["downloading a/b.onnx: No space left on device (os error 28)", "space"],
+		[
+			"downloading a/b.onnx: Es steht nicht genug Speicherplatz auf dem Datenträger zur Verfügung. (os error 112)",
+			"space",
+		],
+		["downloading a/b.onnx: its checksum is 12ab, not 34cd", "checksum"],
+		["making /srv/network-host/models: Permission denied (os error 13)", "other"],
+		["", "other"],
+	])
+		assert.equal(troubleOf(problem!), trouble, problem);
 });
 
 it("knows what a tap does", () => {

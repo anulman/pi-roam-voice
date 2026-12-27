@@ -314,17 +314,19 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			self.onLive(async (ctx) => {
 				if (state.failure.value !== null) await state.refresh(ctx);
 			});
+			const manage = self.derive([givesTo(self, PI_WORKSPACE, callerOfPrincipal(principal))], ([answers]) =>
+				Object.values(answers).some(
+					(answer) => answer?.kind === SpeechKind.name && answer.ticks.includes("manage"),
+				),
+			);
 			return {
 				configured: state.configured,
 				voices: state.voices,
 				failure: state.failure,
 				version: state.version,
-				setup: state.setup,
-				manage: self.derive([givesTo(self, PI_WORKSPACE, callerOfPrincipal(principal))], ([answers]) =>
-					Object.values(answers).some(
-						(answer) => answer?.kind === SpeechKind.name && answer.ticks.includes("manage"),
-					),
-				),
+				// The system's words (paths and all) only for whoever may do something about it.
+				setup: self.derive([state.setup, manage], ([now, may]) => (may ? now : { ...now, problem: null })),
+				manage,
 				setUp: async (ctx) => {
 					// As the caller: the kind has Manage's `setOwn` only for whoever may manage it.
 					const thing = (await store.speeches.all.page({}, 1, ctx)).items[0]?.speech as SpeechId | undefined;
