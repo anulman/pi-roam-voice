@@ -39,7 +39,6 @@ pub trait Simd: Copy {
     unsafe fn izero() -> Self::I;
     unsafe fn iadd(a: Self::I, b: Self::I) -> Self::I;
     unsafe fn isplat(x: i32) -> Self::I;
-    unsafe fn iload(p: *const i32) -> Self::I;
     unsafe fn istore(p: *mut i32, x: Self::I);
     /// acc + the sums of four products of `four`'s bytes (repeated in every lane) with the bytes at `b`.
     unsafe fn dot(acc: Self::I, four: Self::I, b: *const i8) -> Self::I;
@@ -160,7 +159,6 @@ impl Simd for Scalar {
     #[inline(always)] unsafe fn izero() -> [i32; 4] { [0; 4] }
     #[inline(always)] unsafe fn iadd(a: [i32; 4], b: [i32; 4]) -> [i32; 4] { std::array::from_fn(|i| a[i].wrapping_add(b[i])) }
     #[inline(always)] unsafe fn isplat(x: i32) -> [i32; 4] { [x; 4] }
-    #[inline(always)] unsafe fn iload(p: *const i32) -> [i32; 4] { p.cast::<[i32; 4]>().read_unaligned() }
     #[inline(always)] unsafe fn istore(p: *mut i32, x: [i32; 4]) { p.cast::<[i32; 4]>().write_unaligned(x) }
     #[inline(always)] unsafe fn dot(acc: [i32; 4], four: [i32; 4], b: *const i8) -> [i32; 4] {
         let a = four[0].to_ne_bytes();
@@ -201,7 +199,6 @@ pub mod x86 {
                 #[inline(always)] unsafe fn izero() -> __m256i { _mm256_setzero_si256() }
                 #[inline(always)] unsafe fn iadd(a: __m256i, b: __m256i) -> __m256i { _mm256_add_epi32(a, b) }
                 #[inline(always)] unsafe fn isplat(x: i32) -> __m256i { _mm256_set1_epi32(x) }
-                #[inline(always)] unsafe fn iload(p: *const i32) -> __m256i { _mm256_loadu_si256(p.cast()) }
                 #[inline(always)] unsafe fn istore(p: *mut i32, x: __m256i) { _mm256_storeu_si256(p.cast(), x) }
                 #[inline(always)] $dot
             }
@@ -244,7 +241,6 @@ pub mod x86 {
         #[inline(always)] unsafe fn izero() -> __m512i { _mm512_setzero_si512() }
         #[inline(always)] unsafe fn iadd(a: __m512i, b: __m512i) -> __m512i { _mm512_add_epi32(a, b) }
         #[inline(always)] unsafe fn isplat(x: i32) -> __m512i { _mm512_set1_epi32(x) }
-        #[inline(always)] unsafe fn iload(p: *const i32) -> __m512i { _mm512_loadu_si512(p.cast()) }
         #[inline(always)] unsafe fn istore(p: *mut i32, x: __m512i) { _mm512_storeu_si512(p.cast(), x) }
         #[inline(always)] unsafe fn dot(acc: __m512i, four: __m512i, b: *const i8) -> __m512i { _mm512_dpbusd_epi32(acc, four, _mm512_loadu_si512(b.cast())) }
     }
@@ -284,7 +280,6 @@ pub mod arm {
                 #[inline(always)] unsafe fn izero() -> int32x4_t { vdupq_n_s32(0) }
                 #[inline(always)] unsafe fn iadd(a: int32x4_t, b: int32x4_t) -> int32x4_t { vaddq_s32(a, b) }
                 #[inline(always)] unsafe fn isplat(x: i32) -> int32x4_t { vdupq_n_s32(x) }
-                #[inline(always)] unsafe fn iload(p: *const i32) -> int32x4_t { vld1q_s32(p) }
                 #[inline(always)] unsafe fn istore(p: *mut i32, x: int32x4_t) { vst1q_s32(p, x) }
                 #[inline(always)] $dot
             }
