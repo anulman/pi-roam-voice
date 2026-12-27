@@ -26,29 +26,31 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 
 ## Install
 
-Needs Pi Roam 1.12 or newer. On the Plugins page: **Add plugin**, with this address:
+Needs Pi Roam 1.12 or newer. On the Plugins page: **Add plugin**, with this repository's address:
 
 ```text
-https://github.com/badlogic/pi-roam-voice@release
+https://github.com/badlogic/pi-roam-voice
 ```
 
 Or from a terminal on the Pi's machine:
 
 ```sh
-pi-roam plugin install https://github.com/badlogic/pi-roam-voice@release
+pi-roam plugin install https://github.com/badlogic/pi-roam-voice
 ```
 
-**The `@release` matters.** That branch is the plugin with its speech server for Linux, macOS and Windows (x64 and ARM64),
-made by CI at each release. Without it you get `main`, the source: it installs, but it has no speech server for your
-machine, so voice mode needs one on another machine (below), or one you build (`speech/README.md`). Installed without it?
-Remove the plugin and add it again with `@release`; its settings stay.
+That's all. Tap the microphone in a session, accept the voices' licence, and the Pi downloads what it needs and starts
+listening.
+
+The speech server's executable for the Pi's system (6 MB) is part of that download: a file CI built from `speech/` and
+tried on a machine of its kind. It comes from this repository at a commit written in the source (`executables.ts`), and
+it runs only when its length and sha256 are the ones written there.
 
 The plugin has no runtime dependencies: Pi Roam, React and Elanor are the running Pi's.
 
 ## The speech server
 
 Voice mode works with one speech server, `pi-speech`: speech to text with Silero VAD and Parakeet TDT 0.6B v3, text to
-speech with Supertonic 3, on the CPU. The plugin brings it, one executable per system in `bin/`. It runs on the Pi's
+speech with Supertonic 3, on the CPU. The plugin runs its own (one executable per system). It runs on the Pi's
 machine or on another one. The **Speech service** (`badlogic.voice.speech`) says where: Global's Settings (Settings →
 What is here, under Configuration).
 
@@ -157,6 +159,7 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | `own-process.ts`, `own-speech.ts` | the plugin's own speech server: kept running, its download followed |
 | `speech/` | the source of the plugin's own speech server, in Rust |
 | `bin/` | that server for each system (`pi-speech-<system>-<arch>`), built from it: not in git, but on the `release` branch |
+| `executables.ts`, `scripts/pin-executables.mjs` | which of those files a plugin without `bin/` fetches; run the script after each release that changed `speech/` |
 | `scripts/package.mjs` | the package people install: the plugin, `bin/` and the notices |
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | the models' and libraries' licences |
 | `speech.ts` | the kind's server, the service's voices, the token drop, `VoiceService` |

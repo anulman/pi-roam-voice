@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { isCommand, roomOf } from "../bridge.ts";
 import { languagesOf, resolved } from "../choice.ts";
+import { downloadOf } from "../executables.ts";
+import { executableName } from "../own-process.ts";
 import { setupOf, voicesOf, whereOf } from "../speech.ts";
 import { microphoneError } from "../voice/engine.ts";
 import { Interruption, isEcho } from "../voice/interruption.ts";
@@ -149,6 +151,24 @@ describe("the agent's echo", () => {
 		);
 		// Only the person's message stopped the run (as any message while the agent works); the echo did nothing.
 		assert.deepEqual(did, ["stop"]);
+	});
+});
+
+describe("the speech server's files a source install fetches", () => {
+	it("are named for every system, each at a commit, by length and sha256", () => {
+		const systems = ["linux", "darwin", "win32"].flatMap((platform) =>
+			["x64", "arm64"].map((arch) => executableName(platform, arch)!),
+		);
+		for (const name of systems) {
+			const { url, size, sha256 } = downloadOf(name)!;
+			assert.match(
+				url,
+				/^https:\/\/raw\.githubusercontent\.com\/badlogic\/pi-roam-voice\/[0-9a-f]{40}\/bin\/pi-speech-/,
+			);
+			assert.ok(url.endsWith(name) && size > 1e6, name);
+			assert.match(sha256, /^[0-9a-f]{64}$/);
+		}
+		assert.equal(downloadOf("pi-speech-plan9-x64"), undefined);
 	});
 });
 

@@ -21,8 +21,8 @@ program that started it, however that one ended.
 
 ## On another machine
 
-A Pi on a small machine can use a pi-speech elsewhere. Take the file for that machine from the plugin's `bin/`
-(`release` branch), and start it there:
+A Pi on a small machine can use a pi-speech elsewhere. Take [the file for that
+machine](https://github.com/badlogic/pi-roam-voice/tree/release/bin), and start it there:
 
 ```sh
 export VOICE_TOKEN=$(openssl rand -hex 32); echo "$VOICE_TOKEN"   # the Pi needs it

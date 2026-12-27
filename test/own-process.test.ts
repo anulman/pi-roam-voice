@@ -3,12 +3,15 @@
 // nothing left, and copied where the plugin's files may change under it.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
-import { executableName, installed, OwnProcess, type OwnProgress } from "../own-process.ts";
+import { type Download, downloaded, executableName, installed, OwnProcess, type OwnProgress } from "../own-process.ts";
 import { withFakeServer } from "./plugin-copy.ts";
 
 let folder: string;
@@ -51,7 +54,7 @@ const runs = (pid: number) => {
 };
 
 /** A keeper of the stand-in with data in `name`, and what it told. */
-function keeper(name: string, server: string | null = file) {
+function keeper(name: string, server: string | Download | null = file) {
 	const at = join(folder, name);
 	const said: OwnProgress[] = [];
 	const lines: string[] = [];
@@ -163,6 +166,70 @@ describe("the plugin's own speech server", () => {
 		await removed;
 		await poll(() => own!.address !== undefined, "ready a third time");
 		assert.equal(pids(at).length, 1, "the folder is new");
+	});
+
+	describe("fetched, where the plugin came without it", () => {
+		let server: Server;
+		let asked = 0;
+		let content: Buffer;
+		/** What the address answers; its status, `content` when undefined. */
+		let answer: { readonly status?: number; readonly body?: Buffer } = {};
+		let download: Download;
+		before(async () => {
+			content = readFileSync(file);
+			server = createServer((_request, response) => {
+				asked++;
+				response.writeHead(answer.status ?? 200).end(answer.body ?? content);
+			});
+			await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+			download = {
+				url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/bin/pi-speech-test`,
+				size: content.byteLength,
+				sha256: createHash("sha256").update(content).digest("hex"),
+			};
+		});
+		after(() => server.close());
+
+		it("comes once, runs, and is never asked for again; a damaged copy is fetched anew", async () => {
+			asked = 0;
+			const { at } = keeper("fetched", download);
+			own!.want(true);
+			await poll(() => own!.address !== undefined, "ready");
+			assert.equal(asked, 1);
+			await own!.close();
+			keeper("fetched", download);
+			own!.want(true);
+			await poll(() => own!.address !== undefined, "ready again");
+			assert.equal(asked, 1, "the one there is used");
+			await own!.close();
+			const bin = join(at, "bin");
+			const [name] = await readdir(bin);
+			await writeFile(join(bin, name!), "changed");
+			await writeFile(join(bin, "older"), "");
+			assert.equal(await downloaded(download, bin), join(bin, name!));
+			assert.equal(asked, 2);
+			assert.deepEqual(await readdir(bin), [name]);
+			assert.deepEqual(readFileSync(join(bin, name!)), content);
+		});
+
+		it("is never kept or run when it isn't the very file named in the source", async () => {
+			const bin = join(folder, "refused");
+			for (const [wrong, why] of [
+				[{ body: Buffer.from(content).fill(0x20, 40, 41) }, /^downloading pi-speech-test: its checksum is/],
+				[{ body: content.subarray(0, 100) }, /the connection ended early/],
+				[{ body: Buffer.concat([content, content]) }, /it is longer than expected/],
+				[{ status: 404 }, /the server answered 404/],
+			] as const) {
+				answer = wrong;
+				await assert.rejects(downloaded(download, bin), ({ message }: Error) => why.test(message));
+				assert.deepEqual(await readdir(bin), [], String(why));
+			}
+			answer = {};
+			const { said } = keeper("offline", { ...download, url: "http://127.0.0.1:9/pi-speech-test" });
+			own!.want(true);
+			await poll(() => said.at(-1)?.phase === "failed", "failed");
+			assert.match(said.at(-1)?.problem ?? "", /^downloading pi-speech-test: /);
+		});
 	});
 
 	it("runs a copy by its content, the older ones removed", async () => {

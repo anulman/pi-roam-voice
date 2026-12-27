@@ -2,9 +2,9 @@
 # sentences and hears them back on a machine of its kind, and serves the whole API to the client test. All six go into
 # the package people install (scripts/package.mjs), an artifact of every run.
 #
-# A tag v<version> also publishes it: a commit of the package, and nothing else, on the `release` branch, which is what
-# is installed (`https://github.com/badlogic/pi-roam-voice@release`). A Pi fetches one commit whole, so the executables
-# have to be in it; the branches people work on stay without them.
+# A tag v<version> also publishes it: a commit of the package, and nothing else, on the `release` branch. The plugin is
+# installed from the source, which fetches the executable for its system from that commit, pinned in executables.ts
+# (scripts/pin-executables.mjs, run after a release that changed speech/).
 name: Speech server
 
 on:

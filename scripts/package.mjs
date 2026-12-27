@@ -1,9 +1,9 @@
 // The plugin as people install it: `node scripts/package.mjs <folder>` puts into <folder> what `files` in package.json
 // names, with the speech server for every system from bin/, and no source of it, no test and no dev dependency.
 //
-// A Pi installs a plugin from git by fetching one commit whole, so the executables must be in the commit it fetches.
-// They are kept out of the branches people work on: CI puts this folder on the `release` branch, a commit per release
-// (.github/workflows/speech.yml), and that is what is installed (`…/pi-roam-voice@release`).
+// CI builds the executables and puts this folder on the `release` branch, a commit per release
+// (.github/workflows/speech.yml). They are kept out of the branches people work on; a plugin installed from those fetches
+// the one for its system from that commit (executables.ts). Installed from the branch itself, it has them all.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
