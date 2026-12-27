@@ -19,6 +19,8 @@ struct Shared {
     job: UnsafeCell<Option<*const Task>>,
     /// Sessions open: threads wait for work awake while there are any.
     sessions: AtomicUsize,
+    /// Threads that take part, the caller included; the ones on slow cores are left out first.
+    active: AtomicUsize,
     asleep: Mutex<bool>, // whether the pool is closing
     wake: Condvar,
 }
@@ -43,8 +45,8 @@ type Allowed = ();
 /// For each physical core, fast ones first, the processors of its kind. A thread keeps to a kind of core, so that fast
 /// cores are never left idle while two threads share a slow one, but not to a core: others may be using it. Empty where
 /// the system does not say, or all are alike; it then places the threads.
+#[cfg(target_os = "linux")]
 fn places() -> Vec<Allowed> {
-    #[cfg(target_os = "linux")]
     unsafe {
         let mut allowed: Allowed = std::mem::zeroed();
         if libc::sched_getaffinity(0, std::mem::size_of::<Allowed>(), &mut allowed) != 0 { return vec![]; }
@@ -62,11 +64,11 @@ fn places() -> Vec<Allowed> {
             let cores: std::collections::HashSet<_> = kind.iter().map(|cpu| (read(*cpu, "topology/physical_package_id"), read(*cpu, "topology/core_id"))).collect();
             out.extend(std::iter::repeat_n(set, cores.len()));
         }
-        return out;
+        out
     }
-    #[allow(unreachable_code)]
-    vec![]
 }
+#[cfg(not(target_os = "linux"))]
+fn places() -> Vec<Allowed> { vec![] }
 
 /// Keeps this thread to these processors; returns where it was allowed before.
 fn stay_on(_there: &Allowed) -> Option<Allowed> {
@@ -78,6 +80,15 @@ fn stay_on(_there: &Allowed) -> Option<Allowed> {
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// How many threads of others run right now, where the system says. Asked while the pool sleeps.
+fn others() -> usize {
+    #[cfg(target_os = "linux")]
+    if let Some(running) = std::fs::read_to_string("/proc/loadavg").ok().and_then(|text| text.split(' ').nth(3)?.split('/').next()?.parse::<usize>().ok()) {
+        return running.saturating_sub(1); // this one
+    }
+    0
 }
 
 fn threads(places: &[Allowed]) -> usize {
@@ -117,20 +128,21 @@ impl Shared {
         }
     }
 
-    fn worker(&self) {
+    fn worker(&self, index: usize) {
         let mut idle = 0u32;
+        let wanted = || self.sessions.load(Relaxed) > 0 && index < self.active.load(Relaxed);
         loop {
-            if self.work() {
+            if wanted() && self.work() {
                 idle = 0;
                 continue;
             }
             idle += 1;
-            if self.sessions.load(Relaxed) > 0 {
+            if wanted() {
                 if idle < 4000 { std::hint::spin_loop() } else { thread::yield_now() }
                 continue;
             }
             let mut closing = self.asleep.lock().unwrap();
-            while self.sessions.load(Relaxed) == 0 {
+            while !wanted() {
                 if *closing {
                     return;
                 }
@@ -159,6 +171,7 @@ impl Pool {
             done: AtomicUsize::new(0),
             job: UnsafeCell::new(None),
             sessions: AtomicUsize::new(0),
+            active: AtomicUsize::new(threads),
             asleep: Mutex::new(false),
             wake: Condvar::new(),
         });
@@ -166,7 +179,7 @@ impl Pool {
             let (shared, place) = (shared.clone(), places.get(index).copied());
             thread::Builder::new().name(format!("speech-{index}")).spawn(move || {
                 if let Some(there) = &place { stay_on(there); }
-                shared.worker()
+                shared.worker(index)
             }).expect("a thread");
         }
         Pool { shared, turn: Mutex::new(()), place: places.first().copied(), threads }
@@ -174,7 +187,10 @@ impl Pool {
 
     pub fn session(&self) -> Session<'_> {
         let _asleep = self.shared.asleep.lock().unwrap();
-        self.shared.sessions.fetch_add(1, Relaxed);
+        if self.shared.sessions.fetch_add(1, Relaxed) == 0 {
+            // A thread that has to share its core with someone else's holds all others up.
+            self.shared.active.store(self.threads.saturating_sub(others()).max(self.threads.div_ceil(4)), Relaxed);
+        }
         self.shared.wake.notify_all();
         Session { pool: self, before: self.place.as_ref().and_then(stay_on), here: std::marker::PhantomData }
     }
