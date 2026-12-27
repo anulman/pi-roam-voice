@@ -59,7 +59,7 @@ Supertonic 3; CPU only). Nothing else to install, no address, no token, no domai
   checked; a download that broke goes on where it stopped. The Settings show how far it is.
 - It listens on 127.0.0.1 only, on a free port, with a token made at each start. It starts and ends with the Pi, and is
   started again should it die.
-- It holds the models in memory (0.8 to 1.1 GB) only while voice mode is in use, and 10 minutes after.
+- It holds the models in memory (1.0 to 1.3 GB) only while voice mode is in use, and 10 minutes after.
 - What you say never leaves the machine the Pi runs on.
 - Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer an address only.
 - **The voices' licence binds who uses them.** Supertonic 3 is free, also commercially, under OpenRAIL-M: among its use

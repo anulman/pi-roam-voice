@@ -15,6 +15,7 @@ macro_rules! needs {
 }
 
 mod features;
+mod gguf;
 mod matrix;
 mod models;
 mod nn;
@@ -88,6 +89,9 @@ pub struct ModelFile {
 
 /// Every file `load_tts` and `load_stt` read.
 pub const MODELS: &[ModelFile] = models::MODELS;
+
+/// Paths below the model folder of files only earlier versions read: to delete once `MODELS` are there.
+pub const RETIRED: &[&str] = models::RETIRED;
 
 /// Voice id and display name, the default first. Clients see `supertonic-<id>`.
 pub const VOICES: &[(&str, &str)] = &[

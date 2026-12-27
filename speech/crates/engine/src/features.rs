@@ -1,32 +1,32 @@
-//! Log-mel features as sherpa-onnx computes them for NeMo models: kaldi-native-fbank's (Povey window, pre-emphasis,
-//! edges mirrored) with librosa's mel filters, each filter normalised over the utterance.
+//! Log-mel features as NVIDIA's NeMo computes them for Parakeet: pre-emphasis, a Hann window of 25 ms every 10 ms,
+//! Slaney's mel filters up to 8 kHz, the logarithm, each filter normalised over the utterance.
 
 use crate::pool::{pool, Out};
 
 pub const MELS: usize = 128;
 const WINDOW: usize = 400;
-const SHIFT: usize = 160;
+pub const SHIFT: usize = 160;
 const FFT: usize = 512;
+/// Added before the logarithm, so silence has one.
+const FLOOR: f32 = 1.0 / (1 << 24) as f32;
 
 pub struct Features { window: Vec<f32>, filters: Vec<(usize, Vec<f32>)>, twiddles: Vec<(f32, f32)>, turns: Vec<(f32, f32)> }
 
 impl Features {
     pub fn new() -> Features {
-        let mel = |hz: f32| if hz <= 1000.0 { hz * 3.0 / 200.0 } else { 15.0 + 14.545_078 * (hz / 1000.0).ln() };
-        let hz = |mel: f32| if mel <= 15.0 { 200.0 / 3.0 * mel } else { 1000.0 * ((mel - 15.0) * 0.068_751_775).exp() };
-        let (top, step) = (mel(7600.0), mel(7600.0) / (MELS + 1) as f32);
-        debug_assert!(top > 0.0);
+        // Linear up to 1 kHz (mel 15), then 27 steps for each factor of 6.4.
+        let mel = |hz: f64| if hz <= 1000.0 { hz * 3.0 / 200.0 } else { 15.0 + 27.0 * (hz / 1000.0).ln() / 6.4f64.ln() };
+        let hz = |mel: f64| if mel <= 15.0 { 200.0 / 3.0 * mel } else { 1000.0 * ((mel - 15.0) * 6.4f64.ln() / 27.0).exp() };
+        let step = mel(8000.0) / (MELS + 1) as f64;
         let filters = (0..MELS).map(|m| {
-            let (left, middle, right) = (hz(m as f32 * step), hz((m + 1) as f32 * step), hz((m + 2) as f32 * step));
-            let bins: Vec<(usize, f32)> = (0..=FFT / 2).map(|i| (i, 31.25 * i as f32)).filter(|(_, f)| *f > left && *f < right).map(|(i, f)| {
-                let weight = if f <= middle { (f - left) / (middle - left) } else { (right - f) / (right - middle) };
-                (i, weight * (2.0 / (right - left)))
-            }).collect();
+            let (left, middle, right) = (hz(m as f64 * step), hz((m + 1) as f64 * step), hz((m + 2) as f64 * step));
+            let bins: Vec<(usize, f32)> = (0..=FFT / 2).map(|i| (i, 31.25 * i as f64)).filter(|(_, f)| *f > left && *f < right)
+                .map(|(i, f)| (i, (((f - left) / (middle - left)).min((right - f) / (right - middle)) * 2.0 / (right - left)) as f32)).collect();
             (bins.first().map_or(0, |b| b.0), bins.iter().map(|b| b.1).collect())
         }).collect();
         let angle = |i: usize, n: usize| { let (sin, cos) = (-std::f64::consts::TAU * i as f64 / n as f64).sin_cos(); (cos as f32, sin as f32) };
         Features {
-            window: (0..WINDOW).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (WINDOW - 1) as f64).cos()).powf(0.85) as f32).collect(),
+            window: (0..WINDOW).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (WINDOW - 1) as f64).cos()) as f32).collect(),
             filters,
             twiddles: (0..FFT / 4).map(|i| angle(i, FFT / 2)).collect(),
             turns: (0..=FFT / 4).map(|i| angle(i, FFT)).collect(),
@@ -65,38 +65,32 @@ impl Features {
         }
     }
 
-    /// Rows of MELS, one per 10 ms.
+    /// Rows of MELS, one per whole 10 ms. The window is centred on each step; beyond the ends is silence.
     pub fn compute(&self, samples: &[f32]) -> Vec<f32> {
-        let frames = (samples.len() + SHIFT / 2) / SHIFT;
+        let frames = samples.len() / SHIFT;
         let mut out = vec![0f32; frames * MELS];
         let target = Out::new(&mut out);
-        let last = samples.len() as isize - 1;
         pool().run(frames.div_ceil(16), &|task| {
             for frame in task * 16..((task + 1) * 16).min(frames) {
-                let start = (SHIFT * frame + SHIFT / 2) as isize - (WINDOW / 2) as isize;
                 let mut x = [0f32; FFT];
-                for (i, x) in x.iter_mut().enumerate().take(WINDOW) {
-                    let mut at = start + i as isize;
-                    while at < 0 || at > last { at = if at < 0 { -at - 1 } else { 2 * last + 1 - at }; }
-                    *x = samples[at as usize];
+                for (i, w) in self.window.iter().enumerate() {
+                    let Some(at) = (frame * SHIFT + i).checked_sub(WINDOW / 2).filter(|at| *at < samples.len()) else { continue };
+                    x[(FFT - WINDOW) / 2 + i] = (samples[at] - if at > 0 { 0.97 * samples[at - 1] } else { 0.0 }) * w;
                 }
-                for i in (1..WINDOW).rev() { x[i] -= 0.97 * x[i - 1]; }
-                x[0] -= 0.97 * x[0];
-                for (x, w) in x.iter_mut().zip(&self.window) { *x *= w; }
                 let mut power = [0f32; FFT / 2 + 1];
                 self.power(&x, &mut power);
                 let row = unsafe { target.slice(frame * MELS, MELS) };
                 for (y, (first, weights)) in row.iter_mut().zip(&self.filters) {
-                    *y = power[*first..].iter().zip(weights).map(|(p, w)| p * w).sum::<f32>().max(f32::EPSILON).ln();
+                    *y = (power[*first..].iter().zip(weights).map(|(p, w)| p * w).sum::<f32>() + FLOOR).ln();
                 }
             }
         });
         for m in 0..MELS {
             let column = || out.iter().skip(m).step_by(MELS);
             let mean = column().map(|x| *x as f64).sum::<f64>() / frames as f64;
-            let spread = (column().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / frames as f64).sqrt();
-            let (mean, by) = (mean as f32, 1.0 / (spread as f32 + 1e-5));
-            out.iter_mut().skip(m).step_by(MELS).for_each(|x| *x = (*x - mean) * by);
+            let spread = (column().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / (frames.max(2) - 1) as f64).sqrt();
+            let by = 1.0 / (spread + 1e-5);
+            out.iter_mut().skip(m).step_by(MELS).for_each(|x| *x = ((*x as f64 - mean) * by) as f32);
         }
         out
     }

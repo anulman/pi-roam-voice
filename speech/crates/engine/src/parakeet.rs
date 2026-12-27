@@ -1,81 +1,92 @@
-//! Parakeet TDT 0.6B v3: 16 kHz speech to text. sherpa-onnx's 8-bit export and what its recognizer does with it:
-//! log-mel features, a FastConformer encoder of 24 layers, greedy search with a transducer that also predicts how many
-//! frames to skip.
-//!
-//! The 8-bit products are ONNX's to the integer. The model still answers a change of 1e-7 in its input with some 8 % in
-//! the encoder's output (each tensor's scale hangs on its largest value), so two correct implementations, or versions of
-//! one, agree on the words as often as one agrees with itself under such noise.
+//! Parakeet TDT 0.6B v3: 16 kHz speech to text. NVIDIA's model in the 8-bit GGUF of transcribe.cpp, and what NeMo does
+//! with it: log-mel features, a FastConformer encoder of 24 layers, greedy search with a transducer that also predicts
+//! how many frames to skip.
 
 use crate::features::{Features, MELS};
-use crate::matrix::{quantize_whole, After, Aligned, LinearI8, Quantized};
+use crate::gguf::{with_file, Kind, Model, BLOCK};
+use crate::matrix::{After, Aligned, Blocks, Bytes, Linear};
 use crate::nn::{glu, largest, lstm, no_extra, silu, Depthwise, LayerNorm, Memory, Packed};
-use crate::onnx::{with_file, Model};
 use crate::pool::{pool, Out};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
+/// Below the model folder.
+const FILE: &str = "parakeet/parakeet-tdt-0.6b-v3-Q8_0.gguf";
 const WIDTH: usize = 1024;
 const HEADS: usize = 8;
 const HEAD: usize = WIDTH / HEADS;
 const LAYERS: usize = 24;
 const STATE: usize = 640;
 /// More tokens than this at one frame are a loop.
-const TOKENS_PER_FRAME: usize = 5;
+const TOKENS_PER_FRAME: usize = 10;
 
-fn scalar(model: &Model, name: &str) -> Result<f32> { Ok(model.floats(name)?[0]) }
+/// A product: weights named `name`.weight, by output. Those of 8 bits stay as they are, others are rounded the same way.
+fn product(model: &Model, name: &str, bias: bool) -> Result<Blocks> { product_ordered(model, name, bias.then(|| model.floats(&format!("{name}.bias"))).transpose()?, &|o| o) }
 
-/// The product a quantised node makes: `node`_quant with its weights, scale and zero point.
-fn product(model: &Model, node: &str, bias: Option<Vec<f32>>) -> Result<LinearI8> {
-    let name = format!("{node}_quant");
-    let weight = model.read_by(&name, 1)?;
-    // [inputs, outputs] in a product, [outputs, inputs, 1..] in a convolution of width 1.
-    let convolution = weight.shape.len() > 2;
-    let (a, b) = (weight.shape[0], weight.shape[1]);
-    let (inputs, outputs) = if convolution { (b * weight.shape[2..].iter().product::<usize>(), a) } else { (a, b) };
-    let (values, signed) = weight.quantized()?;
-    let zero = model.read_by(&name, 3)?.quantized()?.0[0];
-    let flip = if signed { 128 } else { 0 }; // stored as unsigned: both weights and zero point move by 128
-    let scale = weight_scale(model, node)?;
-    Ok(LinearI8::new(inputs, outputs, |i, o| values[if convolution { o * inputs + i } else { i * outputs + o }] ^ flip, zero ^ flip, scale, bias.as_deref()))
+/// `from(output)`: which of the file's outputs that is.
+fn product_ordered(model: &Model, name: &str, bias: Option<Vec<f32>>, from: &(dyn Fn(usize) -> usize + Sync)) -> Result<Blocks> {
+    let weight = model.tensor(&if name.contains(".W") { name.to_string() } else { format!("{name}.weight") })?;
+    // [inputs, outputs], or a convolution of width 1.
+    let shape: Vec<usize> = weight.shape.iter().copied().filter(|n| *n > 1).collect();
+    ensure!(shape.len() == 2, "{name}: another shape");
+    let (inputs, outputs) = (shape[0], shape[1]);
+    if weight.kind == Kind::Q8 {
+        let blocks = inputs / BLOCK;
+        let made = Blocks::new(inputs, outputs, &|o, b, bytes| {
+            let (scale, values) = weight.block(from(o) * blocks + b);
+            bytes.iter_mut().zip(values).for_each(|(y, x)| *y = *x as i8);
+            scale
+        }, bias.as_deref());
+        weight.done();
+        return Ok(made);
+    }
+    let values = weight.floats();
+    Ok(Blocks::round(inputs, outputs, &|i, o| values[from(o) * inputs + i], bias.as_deref()))
 }
 
-/// The weights' scale: the constant that a quantised node's scales are multiplied from.
-fn weight_scale(model: &Model, node: &str) -> Result<f32> {
-    let scales = model.node(&format!("{node}_quant_scales_mul"))?;
-    let name = scales.inputs.iter().find(|name| model.tensor(name).is_ok()).context("no weight scale")?;
-    scalar(model, name)
+/// A convolution of the front end as a float product: `inputs` numbers under the kernel to each channel.
+fn convolution(model: &Model, name: &str) -> Result<Linear> {
+    let (weight, bias) = (model.floats(&format!("{name}.weight"))?, model.floats(&format!("{name}.bias"))?);
+    let inputs = weight.len() / bias.len();
+    Ok(Linear::new(inputs, bias.len(), |i, o| weight[o * inputs + i], Some(&bias)))
 }
 
-/// A depthwise convolution over whole numbers: exact, and scaled afterwards.
-fn depthwise(model: &Model, node: &str) -> Result<(Depthwise, f32)> {
-    let name = format!("{node}_quant");
-    let weight = model.read_by(&name, 1)?;
-    let zero = model.read_by(&name, 3)?.quantized()?.0[0] as f32;
-    let values: Vec<f32> = weight.quantized()?.0.iter().map(|w| *w as f32 - zero).collect();
-    let channels = weight.shape[0];
-    Ok((Depthwise::new(channels, values.len() / channels, 1, &values, &vec![0.0; channels]), weight_scale(model, node)?))
+fn depthwise(model: &Model, name: &str) -> Result<Depthwise> {
+    let (weight, bias) = (model.floats(&format!("{name}.weight"))?, model.floats(&format!("{name}.bias"))?);
+    Ok(Depthwise::new(bias.len(), weight.len() / bias.len(), 1, &weight, &bias))
+}
+
+/// A layer's depthwise convolution with its batch norm: another convolution.
+fn normalised_depthwise(model: &Model, name: &str) -> Result<Depthwise> {
+    let read = |part: &str| model.floats(&format!("{name}.{part}"));
+    let (mut weight, scale, shift, mean, variance) = (read("depthwise.weight")?, read("bn.weight")?, read("bn.bias")?, read("bn.running_mean")?, read("bn.running_var")?);
+    let kernel = weight.len() / WIDTH;
+    let by: Vec<f32> = scale.iter().zip(&variance).map(|(s, v)| s / (v + 1e-5).sqrt()).collect();
+    for (row, by) in weight.chunks_exact_mut(kernel).zip(&by) { row.iter_mut().for_each(|w| *w *= by); }
+    let bias: Vec<f32> = shift.iter().zip(&mean).zip(&by).map(|((b, m), by)| b - m * by).collect();
+    Ok(Depthwise::new(WIDTH, kernel, 1, &weight, &bias))
 }
 
 fn norm(model: &Model, name: &str) -> Result<LayerNorm> {
     Ok(LayerNorm { weight: model.floats(&format!("{name}.weight"))?, bias: model.floats(&format!("{name}.bias"))?, epsilon: 1e-5 })
 }
 
-struct FeedForward { norm: LayerNorm, widen: LinearI8, narrow: LinearI8 }
+struct FeedForward { norm: LayerNorm, widen: Blocks, narrow: Blocks }
 struct Layer {
     first: FeedForward,
-    attention_norm: LayerNorm, query: LinearI8, key: LinearI8, value: LinearI8, positions: LinearI8, out: LinearI8, to_keys: Vec<f32>, to_positions: Vec<f32>,
-    mix_norm: LayerNorm, gates: LinearI8, along: Depthwise, along_scale: f32, along_bias: Vec<f32>, mix: LinearI8,
+    attention_norm: LayerNorm, query: Blocks, key: Blocks, value: Blocks, positions: Blocks, out: Blocks, to_keys: Vec<f32>, to_positions: Vec<f32>,
+    mix_norm: LayerNorm, gates: Blocks, along: Depthwise, mix: Blocks,
     second: FeedForward,
     norm: LayerNorm,
 }
 
 /// Convolutions that make one row of 1024 from 8 feature rows.
-struct Reduce { first: LinearI8, blocks: Vec<(Depthwise, f32, Vec<f32>, LinearI8)>, out: LinearI8 }
+struct Reduce { first: Linear, blocks: Vec<(Depthwise, Linear)>, out: Blocks }
 const CHANNELS: usize = 256;
 
-struct Encoder { reduce: Reduce, positions: Vec<f32>, layers: Vec<Layer> }
+struct Encoder { reduce: Reduce, layers: Vec<Layer> }
 
 fn each_row(x: &mut [f32], width: usize, change: &(dyn Fn(usize, &mut [f32]) + Sync)) {
     let (rows, out) = (x.len() / width, Out::new(x));
@@ -84,7 +95,7 @@ fn each_row(x: &mut [f32], width: usize, change: &(dyn Fn(usize, &mut [f32]) + S
     });
 }
 
-fn apply(linear: &LinearI8, rows: usize, x: &Quantized) -> Aligned<f32> {
+fn apply(linear: &Blocks, rows: usize, x: &Bytes) -> Aligned<f32> {
     let mut y = Aligned::any(rows * linear.outputs);
     linear.apply(rows, x, &mut y, After::Store);
     y
@@ -94,14 +105,11 @@ fn relu(x: &mut [f32]) { x.iter_mut().for_each(|x| *x = x.max(0.0)); }
 
 impl Reduce {
     fn load(model: &Model) -> Result<Reduce> {
-        let bias = |name: &str| model.floats(name);
+        let name = |i: usize| format!("enc.pre_encode.conv.{i}");
         Ok(Reduce {
-            first: product(model, "/pre_encode/conv/conv.0/Conv", Some(bias("pre_encode.conv.0.bias")?))?,
-            blocks: [2, 5].iter().map(|i| {
-                let (along, scale) = depthwise(model, &format!("/pre_encode/conv/conv.{i}/Conv"))?;
-                Ok((along, scale, bias(&format!("pre_encode.conv.{i}.bias"))?, product(model, &format!("/pre_encode/conv/conv.{}/Conv", i + 1), Some(bias(&format!("pre_encode.conv.{}.bias", i + 1))?))?))
-            }).collect::<Result<_>>()?,
-            out: product(model, "/pre_encode/out/MatMul", Some(bias("pre_encode.out.bias")?))?,
+            first: convolution(model, &name(0))?,
+            blocks: [2, 5].iter().map(|i| Ok((depthwise(model, &name(*i))?, convolution(model, &name(i + 1))?))).collect::<Result<_>>()?,
+            out: product(model, "enc.pre_encode.out", true)?,
         })
     }
 
@@ -120,11 +128,10 @@ impl Reduce {
             }
         });
         let mut x = Aligned::any(r * c * CHANNELS);
-        self.first.apply(r * c, &Quantized::new(r * c, 9, &windows), &mut x, After::Map(&relu));
+        self.first.apply(r * c, &windows, &mut x, After::Map(&relu));
         (rows, columns) = (r, c);
         let nothing = vec![0f32; CHANNELS];
-        for (along, scale, bias, mix) in &self.blocks {
-            let by = quantize_whole(&mut x) * scale;
+        for (along, mix) in &self.blocks {
             let (r, c) = (half(rows), half(columns));
             let mut y = Aligned::any(r * c * CHANNELS);
             each_row(&mut y, c * CHANNELS, &|row, line| {
@@ -133,26 +140,25 @@ impl Reduce {
                         let (y, z) = ((2 * row + k / 3).wrapping_sub(1), (2 * column + k % 3).wrapping_sub(1));
                         if y < rows && z < columns { &x[(y * columns + z) * CHANNELS..][..CHANNELS] } else { &nothing }
                     }, out);
-                    for (y, b) in out.iter_mut().zip(bias) { *y = *y * by + b; }
                 }
             });
             (rows, columns) = (r, c);
             x = Aligned::any(r * c * CHANNELS);
-            mix.apply(r * c, &Quantized::new(r * c, CHANNELS, &y), &mut x, After::Map(&relu));
+            mix.apply(r * c, &y, &mut x, After::Map(&relu));
         }
         // Channel by channel, not column by column.
         let mut turned = Aligned::any(rows * columns * CHANNELS);
         each_row(&mut turned, columns * CHANNELS, &|row, line| {
             for (i, y) in line.iter_mut().enumerate() { *y = x[(row * columns + i % columns) * CHANNELS + i / columns]; }
         });
-        apply(&self.out, rows, &Quantized::new(rows, columns * CHANNELS, &turned))
+        apply(&self.out, rows, &Bytes::new(rows, columns * CHANNELS, &turned))
     }
 }
 
 impl FeedForward {
     fn load(model: &Model, layer: usize, name: &str) -> Result<FeedForward> {
-        let part = |i: usize| product(model, &format!("/layers.{layer}/{name}/linear{i}/MatMul"), model.floats(&format!("layers.{layer}.{name}.linear{i}.bias")).ok());
-        Ok(FeedForward { norm: norm(model, &format!("layers.{layer}.norm_{name}"))?, widen: part(1)?, narrow: part(2)? })
+        let part = |i: usize| product(model, &format!("enc.blocks.{layer}.{name}.linear{i}"), false);
+        Ok(FeedForward { norm: norm(model, &format!("enc.blocks.{layer}.norm_{name}"))?, widen: part(1)?, narrow: part(2)? })
     }
     /// x += half of what it makes of x.
     fn apply(&self, rows: usize, x: &mut [f32], work: &mut Work) {
@@ -160,8 +166,8 @@ impl FeedForward {
         narrow[..rows * WIDTH].copy_from_slice(x);
         each_row(&mut narrow[..rows * WIDTH], WIDTH, &|_, line| self.norm.row(line));
         wide.grow(rows * self.widen.outputs);
-        self.widen.apply(rows, &Quantized::new(rows, WIDTH, narrow), wide, After::Map(&silu));
-        self.narrow.apply(rows, &Quantized::new(rows, self.widen.outputs, wide), x, After::Onto(0.5));
+        self.widen.apply(rows, &Bytes::new(rows, WIDTH, narrow), wide, After::Map(&silu));
+        self.narrow.apply(rows, &Bytes::new(rows, self.widen.outputs, wide), x, After::Onto(0.5));
     }
 }
 
@@ -170,28 +176,25 @@ struct Work { narrow: Aligned<f32>, wide: Aligned<f32> }
 
 impl Layer {
     fn load(model: &Model, i: usize) -> Result<Layer> {
-        let part = |name: &str| product(model, &format!("/layers.{i}/{name}"), None);
-        let along = format!("/layers.{i}/conv/depthwise_conv/Conv");
-        let (depthwise, along_scale) = depthwise(model, &along)?;
+        let name = |part: &str| format!("enc.blocks.{i}.{part}");
+        let part = |part: &str| product(model, &name(part), false);
         Ok(Layer {
-            first: FeedForward::load(model, i, "feed_forward1")?,
-            attention_norm: norm(model, &format!("layers.{i}.norm_self_att"))?,
-            query: part("self_attn/linear_q/MatMul")?, key: part("self_attn/linear_k/MatMul")?, value: part("self_attn/linear_v/MatMul")?,
-            positions: part("self_attn/linear_pos/MatMul")?, out: part("self_attn/linear_out/MatMul")?,
-            to_keys: model.floats(&format!("layers.{i}.self_attn.pos_bias_u"))?, to_positions: model.floats(&format!("layers.{i}.self_attn.pos_bias_v"))?,
-            mix_norm: norm(model, &format!("layers.{i}.norm_conv"))?,
-            gates: part("conv/pointwise_conv1/Conv")?, along: depthwise, along_scale,
-            along_bias: model.read_by(&format!("{along}_output_0_bias_reshape_output"), 0)?.floats()?,
-            mix: part("conv/pointwise_conv2/Conv")?,
-            second: FeedForward::load(model, i, "feed_forward2")?,
-            norm: norm(model, &format!("layers.{i}.norm_out"))?,
+            first: FeedForward::load(model, i, "ff1")?,
+            attention_norm: norm(model, &name("norm_attn"))?,
+            query: part("attn.linear_q")?, key: part("attn.linear_k")?, value: part("attn.linear_v")?,
+            positions: part("attn.linear_pos")?, out: part("attn.linear_out")?,
+            to_keys: model.floats(&name("attn.pos_bias_u"))?, to_positions: model.floats(&name("attn.pos_bias_v"))?,
+            mix_norm: norm(model, &name("norm_conv"))?,
+            gates: part("conv.pointwise1")?, along: normalised_depthwise(model, &name("conv"))?, mix: part("conv.pointwise2")?,
+            second: FeedForward::load(model, i, "ff2")?,
+            norm: norm(model, &name("norm_out"))?,
         })
     }
 
-    fn attend(&self, rows: usize, x: &mut [f32], positions: &Quantized) {
+    fn attend(&self, rows: usize, x: &mut [f32], positions: &Bytes) {
         let mut normed = Aligned::of(x);
         each_row(&mut normed, WIDTH, &|_, line| self.attention_norm.row(line));
-        let normed = Quantized::new(rows, WIDTH, &normed);
+        let normed = Bytes::new(rows, WIDTH, &normed);
         let queries = apply(&self.query, rows, &normed);
         let memory = Memory::new(rows, HEADS, &apply(&self.key, rows, &normed), &apply(&self.value, rows, &normed));
         // Distances from rows - 1 (the last row looking at the first) down to -(rows - 1).
@@ -204,7 +207,7 @@ impl Layer {
         }
         let mut seen = Aligned::any(rows * WIDTH);
         memory.attend_near(rows, &to_keys, 1.0 / (HEAD as f32).sqrt(), Some((&to_positions, &places)), &no_extra, &mut seen);
-        self.out.apply(rows, &Quantized::new(rows, WIDTH, &seen), x, After::Onto(1.0));
+        self.out.apply(rows, &Bytes::new(rows, WIDTH, &seen), x, After::Onto(1.0));
     }
 
     fn convolve(&self, rows: usize, x: &mut [f32], work: &mut Work) {
@@ -212,31 +215,40 @@ impl Layer {
         narrow[..rows * WIDTH].copy_from_slice(x);
         each_row(&mut narrow[..rows * WIDTH], WIDTH, &|_, line| self.mix_norm.row(line));
         wide.grow(rows * 2 * WIDTH);
-        self.gates.apply(rows, &Quantized::new(rows, WIDTH, narrow), wide, After::Store);
+        self.gates.apply(rows, &Bytes::new(rows, WIDTH, narrow), wide, After::Store);
         each_row(&mut narrow[..rows * WIDTH], WIDTH, &|row, line| {
             let (values, gates) = wide[row * 2 * WIDTH..][..2 * WIDTH].split_at(WIDTH);
             line.copy_from_slice(values);
             glu(line, gates);
         });
-        let by = quantize_whole(&mut narrow[..rows * WIDTH]) * self.along_scale;
         let (nothing, side) = ([0f32; WIDTH], self.along.kernel / 2);
         each_row(&mut wide[..rows * WIDTH], WIDTH, &|row, line| {
             self.along.row(|k| match (row + k).checked_sub(side) {
                 Some(at) if at < rows => &narrow[at * WIDTH..][..WIDTH],
                 _ => &nothing,
             }, line);
-            for (y, b) in line.iter_mut().zip(&self.along_bias) { *y = *y * by + b; }
             silu(line);
         });
-        self.mix.apply(rows, &Quantized::new(rows, WIDTH, wide), x, After::Onto(1.0));
+        self.mix.apply(rows, &Bytes::new(rows, WIDTH, wide), x, After::Onto(1.0));
     }
+}
+
+/// Sines and cosines of the distances rows - 1 down to 1 - rows.
+fn distances(rows: usize) -> Bytes {
+    let mut x = Aligned::any((2 * rows - 1) * WIDTH);
+    each_row(&mut x, WIDTH, &|row, line| {
+        let distance = rows as f32 - 1.0 - row as f32;
+        for (k, pair) in line.chunks_exact_mut(2).enumerate() {
+            (pair[0], pair[1]) = (distance * ((2 * k) as f32 * (-10000f32.ln() / WIDTH as f32)).exp()).sin_cos();
+        }
+    });
+    Bytes::new(2 * rows - 1, WIDTH, &x)
 }
 
 impl Encoder {
     fn load(model: &Model) -> Result<Encoder> {
         Ok(Encoder {
             reduce: Reduce::load(model)?,
-            positions: model.read_by("/pos_enc/Slice", 0)?.floats()?,
             layers: (0..LAYERS).map(|i| Layer::load(model, i)).collect::<Result<_>>()?,
         })
     }
@@ -245,8 +257,7 @@ impl Encoder {
     fn encode(&self, features: &[f32], stop: &AtomicBool) -> Option<Aligned<f32>> {
         let mut x = self.reduce.apply(features);
         let rows = x.len() / WIDTH;
-        let middle = self.positions.len() / WIDTH / 2; // of the table: distance 0
-        let positions = Quantized::new(2 * rows - 1, WIDTH, &self.positions[(middle + 1 - rows) * WIDTH..(middle + rows) * WIDTH]);
+        let positions = distances(rows);
         let mut work = Work::default();
         work.narrow.grow(rows * WIDTH);
         for layer in &self.layers {
@@ -262,36 +273,32 @@ impl Encoder {
 }
 
 /// The part that knows the text so far: an embedding and two LSTM layers.
-struct Predictor { embedding: Vec<u8>, scale: f32, zero: f32, layers: Vec<Lstm> }
-struct Lstm { input: LinearI8, state: LinearI8 }
+struct Predictor { embedding: Vec<f32>, layers: Vec<Lstm> }
+struct Lstm { input: Blocks, state: Blocks }
 #[derive(Clone, Default)]
 struct State { hidden: [Vec<f32>; 2], cell: [Vec<f32>; 2] }
 
 impl Predictor {
     fn load(model: &Model) -> Result<Predictor> {
-        let read = |i: usize| model.read_by("/Transpose_output_0_DequantizeLinear", i);
         Ok(Predictor {
-            embedding: model.read_by("/embed/Gather", 0)?.quantized()?.0,
-            scale: read(1)?.floats()?[0],
-            zero: read(2)?.quantized()?.0[0] as f32,
-            layers: ["/dec_rnn/lstm/LSTM_quant", "/dec_rnn/lstm/LSTM_1_quant"].iter().map(|node| {
-                let bias = model.read_by(node, 3)?.floats()?;
-                let part = |weight: usize, scale: usize, bias: &[f32]| -> Result<LinearI8> {
-                    let (values, signed) = model.read_by(node, weight)?.quantized()?;
-                    ensure!(signed && values.len() == STATE * 4 * STATE, "an LSTM of another kind");
-                    Ok(LinearI8::new(STATE, 4 * STATE, |i, o| values[i * 4 * STATE + o] ^ 128, 128, model.read_by(node, scale)?.floats()?[0], Some(bias)))
-                };
-                Ok(Lstm { input: part(1, 8, &bias[..4 * STATE])?, state: part(2, 10, &bias[4 * STATE..])? })
+            embedding: model.floats("pred.embed.weight")?,
+            layers: (0..2).map(|i| {
+                // Gates in the file: input, forget, cell, output; `lstm` takes input, output, forget, cell.
+                let from = |o: usize| [0, 3, 1, 2][o / STATE] * STATE + o % STATE;
+                let bias = model.floats(&format!("pred.lstm.{i}.bias"))?;
+                ensure!(bias.len() == 4 * STATE, "an LSTM of another kind");
+                let bias = (0..4 * STATE).map(|o| bias[from(o)]).collect();
+                Ok(Lstm { input: product_ordered(model, &format!("pred.lstm.{i}.Wx"), Some(bias), &from)?, state: product_ordered(model, &format!("pred.lstm.{i}.Wh"), None, &from)? })
             }).collect::<Result<_>>()?,
         })
     }
 
-    /// What it says after `token`; `state` moves on.
+/// What it says after `token`; `state` moves on.
     fn next(&self, token: usize, state: &mut State) -> Vec<f32> {
-        let mut x: Vec<f32> = self.embedding[token * STATE..(token + 1) * STATE].iter().map(|b| (*b as f32 - self.zero) * self.scale).collect();
+        let mut x: Vec<f32> = self.embedding[token * STATE..(token + 1) * STATE].to_vec();
         for (i, layer) in self.layers.iter().enumerate() {
-            let mut gates = apply(&layer.input, 1, &Quantized::new(1, STATE, &x));
-            layer.state.apply(1, &Quantized::new(1, STATE, &state.hidden[i]), &mut gates, After::Onto(1.0));
+            let mut gates = apply(&layer.input, 1, &Bytes::new(1, STATE, &x));
+            layer.state.apply(1, &Bytes::new(1, STATE, &state.hidden[i]), &mut gates, After::Onto(1.0));
             lstm(&gates, &mut state.cell[i], &mut x);
             state.hidden[i].copy_from_slice(&x);
         }
@@ -299,12 +306,12 @@ impl Predictor {
     }
 }
 
-struct Joiner { encoded: LinearI8, predicted: LinearI8, out: LinearI8 }
+struct Joiner { encoded: Blocks, predicted: Blocks, out: Blocks }
 
 impl Joiner {
     fn load(model: &Model) -> Result<Joiner> {
-        let part = |node: &str, bias: &str| product(model, node, Some(model.floats(bias)?));
-        Ok(Joiner { encoded: part("/enc/MatMul", "enc.bias")?, predicted: part("/pred/MatMul", "pred.bias")?, out: part("/joint_net/joint_net.2/MatMul", "joint_net.2.bias")? })
+        let part = |name: &str| product(model, &format!("joint.{name}"), true);
+        Ok(Joiner { encoded: part("enc")?, predicted: part("pred")?, out: part("out")? })
     }
 }
 
@@ -317,32 +324,29 @@ impl Drop for Parakeet {
 impl Parakeet {
     pub fn load(dir: &Path) -> Result<Parakeet> {
         let _session = pool().session();
-        let base = dir.join("parakeet");
-        let text = std::fs::read_to_string(base.join("tokens.txt")).context("tokens.txt")?;
-        let symbols: Vec<String> = text.lines().filter_map(|line| line.rsplit_once(' ')).map(|(symbol, _)| symbol.replace('\u{2581}', " ")).collect();
-        ensure!(symbols.last().is_some_and(|last| last == "<blk>"), "tokens.txt: another vocabulary");
-        let encoder = with_file(&base.join("encoder.int8.onnx"), Encoder::load)?;
-        let predictor = with_file(&base.join("decoder.int8.onnx"), Predictor::load)?;
-        let joiner = with_file(&base.join("joiner.int8.onnx"), Joiner::load)?;
-        let zeros = || [vec![0f32; STATE], vec![0f32; STATE]];
-        let mut state = State { hidden: zeros(), cell: zeros() };
-        let said = predictor.next(symbols.len() - 1, &mut state);
-        Ok(Parakeet { features: Features::new(), encoder, predictor, joiner, symbols, start: (said, state), one: Mutex::new(()) })
+        with_file(&dir.join(FILE), |model| {
+            let symbols: Vec<String> = model.texts("tokenizer.ggml.tokens")?.iter().map(|symbol| symbol.replace('\u{2581}', " ")).collect();
+            ensure!(model.number("tokenizer.ggml.blank_token_id")? as usize == symbols.len() - 1 && model.number("stt.frontend.num_mels")? as usize == MELS
+                && model.number("stt.parakeet.encoder.n_layers")? as usize == LAYERS, "another model");
+            let (encoder, predictor, joiner) = (Encoder::load(model)?, Predictor::load(model)?, Joiner::load(model)?);
+            let zeros = || [vec![0f32; STATE], vec![0f32; STATE]];
+            let mut state = State { hidden: zeros(), cell: zeros() };
+            let said = predictor.next(symbols.len() - 1, &mut state);
+            Ok(Parakeet { features: Features::new(), encoder, predictor, joiner, symbols, start: (said, state), one: Mutex::new(()) })
+        })
     }
 
     fn search(&self, encoded: &[f32], stop: &AtomicBool) -> Option<Vec<usize>> {
         let blank = self.symbols.len() - 1;
-        let predicted = |said: &[f32]| apply(&self.joiner.predicted, 1, &Quantized::new(1, STATE, said));
+        let predicted = |said: &[f32]| apply(&self.joiner.predicted, 1, &Bytes::new(1, STATE, said));
         let (mut said, mut state) = (predicted(&self.start.0), self.start.1.clone());
         let (mut tokens, mut here, mut frame) = (vec![], 0, 0);
-        let mut heard: Option<(usize, Aligned<f32>)> = None;
-        while frame < encoded.len() / WIDTH {
+        let frames = encoded.len() / WIDTH;
+        let heard = apply(&self.joiner.encoded, frames, &Bytes::new(frames, WIDTH, encoded));
+        while frame < frames {
             if stop.load(Relaxed) { return None; }
-            if heard.as_ref().is_none_or(|(at, _)| *at != frame) {
-                heard = Some((frame, apply(&self.joiner.encoded, 1, &Quantized::new(1, WIDTH, &encoded[frame * WIDTH..][..WIDTH]))));
-            }
-            let both: Vec<f32> = heard.as_ref()?.1.iter().zip(said.iter()).map(|(a, b)| (a + b).max(0.0)).collect();
-            let scores = apply(&self.joiner.out, 1, &Quantized::new(1, STATE, &both));
+            let both: Vec<f32> = heard[frame * STATE..].iter().zip(said.iter()).map(|(a, b)| (a + b).max(0.0)).collect();
+            let scores = apply(&self.joiner.out, 1, &Bytes::new(1, STATE, &both));
             let token = largest(&scores[..=blank]);
             let mut skip = largest(&scores[blank + 1..]);
             if token != blank {
@@ -373,54 +377,51 @@ impl crate::Stt for Parakeet {
     fn transcribe(&self, samples: &[f32], stop: &AtomicBool) -> Result<Option<String>> { Ok(Parakeet::transcribe(self, samples, stop)) }
 }
 
-/// Against sherpa-onnx's files under ONNX Runtime; the environment as in supertonic.rs.
+/// Against transcribe.cpp on the same file: PI_SPEECH_DUMPS holds, for each case, NAME.audio (16 kHz floats) and the
+/// folder NAME that it wrote with TRANSCRIBE_DUMP_DIR, TRANSCRIBE_DUMP_ALL_BLOCKS=1 and TRANSCRIBE_DUMP_SUB_BLOCKS=0.
 #[cfg(test)]
 mod reference {
     use super::*;
-    use crate::supertonic::reference::{read, snr};
+    use crate::supertonic::reference::snr;
 
     #[test]
-    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_REFERENCE"]
-    fn matches_the_reference() {
-        needs!("PI_SPEECH_MODELS", "PI_SPEECH_REFERENCE");
-        let start = std::time::Instant::now();
+    #[ignore = "needs PI_SPEECH_MODELS, PI_SPEECH_DUMPS"]
+    fn matches_transcribe_cpp() {
+        needs!("PI_SPEECH_MODELS", "PI_SPEECH_DUMPS");
+        let dumps = std::env::var("PI_SPEECH_DUMPS").unwrap();
+        let read = |name: String| -> Vec<f32> { std::fs::read(format!("{dumps}/{name}")).unwrap_or_else(|e| panic!("{name}: {e}")).chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect() };
         let stt = Parakeet::load(Path::new(&std::env::var("PI_SPEECH_MODELS").unwrap())).unwrap();
-        println!("loaded in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
         let _session = pool().session();
-        let zeros = || [vec![0f32; STATE], vec![0f32; STATE]];
-        let mut state = State { hidden: zeros(), cell: zeros() };
-        let said: Vec<Vec<f32>> = [8192, 100, 2000, 7].iter().map(|t| stt.predictor.next(*t, &mut state)).collect();
-        println!("predictor {:.0} dB", snr(&read("predicted"), &said.concat()));
-        let encoded = apply(&stt.joiner.encoded, 1, &Quantized::new(1, WIDTH, &read("short.encoded")[5 * WIDTH..][..WIDTH]));
-        let predicted = apply(&stt.joiner.predicted, 1, &Quantized::new(1, STATE, &read("predicted")[STATE..2 * STATE]));
-        let both: Vec<f32> = encoded.iter().zip(predicted.iter()).map(|(a, b)| (a + b).max(0.0)).collect();
-        println!("joiner {:.0} dB", snr(&read("joined"), &apply(&stt.joiner.out, 1, &Quantized::new(1, STATE, &both))));
         for case in ["short", "medium", "long"] {
-            let of = |part: &str| read(&format!("{case}.{part}"));
-            let features = stt.features.compute(&of("audio"));
-            let given = of("features");
-            println!("{case}: features {:.0} dB", snr(&given, &features));
+            let of = |part: &str| read(format!("{case}/enc.{part}.f32"));
+            // Its features are [filter][time] and end with a frame it then drops.
+            let theirs = of("mel.in");
+            let frames = theirs.len() / MELS;
+            let given: Vec<f32> = (0..(frames - 1) * MELS).map(|i| theirs[i % MELS * frames + i / MELS]).collect();
+            let features = stt.features.compute(&read(format!("{case}.audio")));
+            assert_eq!(features.len(), given.len());
+            print!("{case}: features {:.0} dB", snr(&given, &features));
             let mut x = stt.encoder.reduce.apply(&given);
-            print!("  reduced {:.0}", snr(&of("reduced"), &x));
             let rows = x.len() / WIDTH;
-            let middle = stt.encoder.positions.len() / WIDTH / 2;
-            let positions = Quantized::new(2 * rows - 1, WIDTH, &stt.encoder.positions[(middle + 1 - rows) * WIDTH..(middle + rows) * WIDTH]);
+            // Both compute in 8 bits but round differently: the further in, the less they agree.
+            let mut quality = vec![snr(&of("pre_encode.out"), &x)];
+            print!(", reduced {:.0}", quality[0]);
+            let positions = distances(rows);
             let mut work = Work::default();
             work.narrow.grow(rows * WIDTH);
-            for (i, layer) in stt.encoder.layers.iter().enumerate().take(6) {
+            for (i, layer) in stt.encoder.layers.iter().enumerate() {
                 layer.first.apply(rows, &mut x, &mut work);
-                if i == 0 { print!(", feed-forward {:.0}", snr(&of("ff"), &x)); }
+                if i == 0 { print!(", feed-forward {:.0}", snr(&of("block.0.ff1"), &x)); }
                 layer.attend(rows, &mut x, &positions);
-                if i == 0 { print!(", attention {:.0}", snr(&of("attn"), &x)); }
+                if i == 0 { print!(", attention {:.0}", snr(&of("block.0.attn"), &x)); }
                 layer.convolve(rows, &mut x, &mut work);
-                if i == 0 { print!(", convolution {:.0}", snr(&of("conv"), &x)); }
+                if i == 0 { print!(", convolution {:.0}", snr(&of("block.0.conv"), &x)); }
                 layer.second.apply(rows, &mut x, &mut work);
                 each_row(&mut x, WIDTH, &|_, line| layer.norm.row(line));
-                if [0, 1, 5].contains(&i) { print!(", layer {i} {:.0}", snr(&of(&format!("layer{i}")), &x)); }
+                if [0, 12, 23].contains(&i) { let q = snr(&of(&format!("block.{i}.out")), &x); quality.push(q); print!(", layer {i} {q:.0}"); }
             }
-            let encoded = stt.encoder.encode(&given, &AtomicBool::new(false)).unwrap();
-            println!(", all {:.0} dB", snr(&of("encoded"), &encoded));
-            println!("  {}", stt.transcribe(&of("audio"), &AtomicBool::new(false)).unwrap());
+            println!(" dB\n  {}", stt.transcribe(&read(format!("{case}.audio")), &AtomicBool::new(false)).unwrap());
+            assert!(snr(&given, &features) > 60.0 && quality.iter().all(|q| *q > 10.0), "{quality:?}");
         }
     }
 }
@@ -463,8 +464,7 @@ mod speed {
                 let mut x = Aligned::default();
                 timed(0, &mut || x = stt.encoder.reduce.apply(&features));
                 let rows = x.len() / WIDTH;
-                let middle = stt.encoder.positions.len() / WIDTH / 2;
-                let positions = Quantized::new(2 * rows - 1, WIDTH, &stt.encoder.positions[(middle + 1 - rows) * WIDTH..(middle + rows) * WIDTH]);
+                let positions = distances(rows);
                 let mut work = Work::default();
                 work.narrow.grow(rows * WIDTH);
                 for layer in &stt.encoder.layers {

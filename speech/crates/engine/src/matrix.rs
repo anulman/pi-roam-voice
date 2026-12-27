@@ -288,10 +288,6 @@ impl Linear {
     }
 }
 
-/// A row-major matrix of 8-bit activations with one scale and zero point, as ONNX's DynamicQuantizeLinear makes it.
-#[derive(Default)]
-pub struct Quantized { data: Aligned<u8>, stride: usize, scale: f32, zero: i32, sums: Aligned<i32>, columns: usize }
-
 #[inline(always)]
 unsafe fn range<S: Simd>(x: *const f32, n: usize, out: *mut f32) {
     let (mut low, mut high, mut i) = (S::splat(0.0), S::splat(0.0), 0);
@@ -338,139 +334,6 @@ fn quantization(low: f32, high: f32) -> (f32, i32) {
     let scale = if low == high { 1.0 } else { (high - low) / 255.0 };
     (scale, (0.0 - low / scale).clamp(0.0, 255.0).round_ties_even() as i32)
 }
-
-#[inline(always)]
-unsafe fn whole<S: Simd>(x: *mut f32, n: usize, scale: f32, zero: f32) {
-    let (by, low, high) = (S::splat(scale), S::splat(-zero), S::splat(255.0 - zero));
-    let mut i = 0;
-    while i + S::W <= n {
-        S::store(x.add(i), S::min(S::max(S::to_float(S::to_int(S::div(S::load(x.add(i)), by))), low), high));
-        i += S::W;
-    }
-    while i < n { *x.add(i) = (*x.add(i) / scale).round_ties_even().clamp(-zero, 255.0 - zero); i += 1; }
-}
-dispatch!(fn make_whole(x: *mut f32, n: usize, scale: f32, zero: f32) = whole);
-
-/// The least and the greatest of these numbers and 0.
-fn ends(x: &[f32]) -> (f32, f32) {
-    const EACH: usize = 1 << 14;
-    let mut found = vec![0f32; 2 * x.len().div_ceil(EACH)];
-    let out = Out::new(&mut found);
-    pool().run(x.len().div_ceil(EACH), &|t| unsafe {
-        let part = &x[t * EACH..((t + 1) * EACH).min(x.len())];
-        find_range(part.as_ptr(), part.len(), out.at(2 * t));
-    });
-    found.chunks_exact(2).fold((0.0, 0.0), |(a, b), e| (a.min(e[0]), b.max(e[1])))
-}
-
-/// Quantises `x` in place but keeps it in floats: each value becomes its whole number less the zero point. Returns the
-/// scale. Sums of a few products of such numbers are exact.
-pub fn quantize_whole(x: &mut [f32]) -> f32 {
-    const EACH: usize = 1 << 14;
-    let (low, high) = ends(x);
-    let (scale, zero) = quantization(low, high);
-    let (n, out) = (x.len(), Out::new(x));
-    pool().run(n.div_ceil(EACH), &|t| unsafe { make_whole(out.at(t * EACH), EACH.min(n - t * EACH), scale, zero as f32) });
-    scale
-}
-
-impl Quantized {
-    pub fn new(rows: usize, columns: usize, x: &[f32]) -> Quantized {
-        let (chunk, stride) = (8.min(rows.max(1)), columns.next_multiple_of(4));
-        let tasks = rows.div_ceil(chunk);
-        let of = |t: usize| (t * chunk, chunk.min(rows - t * chunk));
-        let (low, high) = ends(&x[..rows * columns]);
-        let (scale, zero) = quantization(low, high);
-        let mut data = Aligned::any(rows * stride + 4);
-        let mut sums = Aligned::any(rows);
-        let (out, sums_out) = (Out::new(&mut data), Out::new(&mut sums));
-        pool().run(tasks, &|t| unsafe {
-            let (row, n) = of(t);
-            for r in row..row + n {
-                let line = out.slice(r * stride, stride);
-                sums_out.slice(r, 1)[0] = quantize_row(x[r * columns..].as_ptr(), columns, scale, zero, line.as_mut_ptr());
-                line[columns..].fill(0); // the padding's weights are zero, too
-            }
-        });
-        Quantized { data, stride, scale, zero, sums, columns }
-    }
-}
-
-/// y = x w + bias with 8-bit weights of one scale and zero point: exactly the integers of ONNX's MatMulInteger.
-pub struct LinearI8 {
-    pub inputs: usize,
-    pub outputs: usize,
-    panels: Aligned<i8>,
-    sums: Aligned<i32>, // of each output's weights
-    zero: i32,
-    scale: f32,
-    bias: Aligned<f32>,
-}
-
-impl LinearI8 {
-    /// `weight(input, output)` unsigned, as stored, with its zero point.
-    pub fn new(inputs: usize, outputs: usize, weight: impl Fn(usize, usize) -> u8 + Sync, zero: u8, scale: f32, bias: Option<&[f32]>) -> LinearI8 {
-        let width = tile().1;
-        let (count, fours) = (outputs.div_ceil(width), inputs.div_ceil(4));
-        let mut panels = Aligned::zeroed(count * width * fours * 4);
-        let mut sums = Aligned::zeroed(count * width);
-        let (out, sums_out) = (Out::new(&mut panels), Out::new(&mut sums));
-        pool().run(count, &|p| {
-            let (panel, sums) = unsafe { (out.slice(p * width * fours * 4, width * fours * 4), sums_out.slice(p * width, width)) };
-            for o in 0..width.min(outputs - p * width) {
-                let mut sum = 0i32;
-                for i in 0..inputs {
-                    let w = (weight(i, p * width + o) ^ 128) as i8; // minus 128
-                    panel[(i / 4 * width + o) * 4 + i % 4] = w;
-                    sum += w as i32;
-                }
-                sums[o] = sum;
-            }
-        });
-        let mut padded = Aligned::zeroed(count * width);
-        if let Some(bias) = bias { padded[..outputs].copy_from_slice(bias); }
-        LinearI8 { inputs, outputs, panels, sums, zero: zero as i32 - 128, scale, bias: padded }
-    }
-
-    pub fn apply(&self, rows: usize, x: &Quantized, y: &mut [f32], after: After) {
-        let width = tile().1;
-        let (count, fours) = (self.outputs.div_ceil(width), self.inputs.div_ceil(4));
-        assert!(x.columns == self.inputs && x.sums.len() >= rows && y.len() >= rows * self.outputs);
-        let (rows_each, panels_each) = split(rows, count, self.inputs * width, 1 << 20);
-        let (row_tasks, panel_tasks) = (rows.div_ceil(rows_each), count.div_ceil(panels_each));
-        let out = Out::new(y);
-        let signed = matches!(level(), Level::Neon | Level::NeonDot);
-        // sum (a - za)(w - zw) = sum a w - za sum w - zw sum a + n za zw, with a stored minus 128 where signed.
-        let stored_zero = if signed { x.zero - 128 } else { x.zero };
-        let scale = x.scale * self.scale;
-        pool().run(row_tasks * panel_tasks, &|task| unsafe {
-            let (from, first) = (task % row_tasks * rows_each, task / row_tasks * panels_each);
-            let (mut tile, mut values) = ([0i32; BLOCK * 32], [0f32; BLOCK * 32]);
-            for p in first..(first + panels_each).min(count) {
-                for block in (from..(from + rows_each).min(rows)).step_by(BLOCK) {
-                    let rows = BLOCK.min((from + rows_each).min(rows) - block);
-                    mul_panel_i8(rows, fours, x.data.as_ptr().add(block * x.stride), x.stride,
-                                 self.panels.as_ptr().add(p * width * fours * 4), tile.as_mut_ptr(), width);
-                    for r in 0..rows {
-                        let line = -self.zero * (x.sums[block + r] - self.inputs as i32 * x.zero);
-                        finish_i8(width, tile.as_ptr().add(r * width), self.sums.as_ptr().add(p * width), stored_zero, line, scale,
-                                  self.bias.as_ptr().add(p * width), values.as_mut_ptr().add(r * width));
-                    }
-                    let take = width.min(self.outputs - p * width);
-                    finish(after, &mut values[..rows * width], width, rows, take, out.at(block * self.outputs + p * width), self.outputs);
-                }
-            }
-        });
-    }
-}
-
-#[inline(always)]
-unsafe fn finish_i8_v<S: Simd>(width: usize, dots: *const i32, sums: *const i32, zero: i32, line: i32, scale: f32, bias: *const f32, out: *mut f32) {
-    for o in 0..width {
-        *out.add(o) = (*dots.add(o) - zero * *sums.add(o) + line) as f32 * scale + *bias.add(o);
-    }
-}
-dispatch!(fn finish_i8(width: usize, dots: *const i32, sums: *const i32, zero: i32, line: i32, scale: f32, bias: *const f32, out: *mut f32) = finish_i8_v);
 
 /// y = x w + bias with float weights, computed in 8 bits: the weights are rounded when loaded (a scale for each output),
 /// the inputs as they come (a scale and zero point for each row). Close to `Linear`, not the same.
@@ -546,6 +409,156 @@ impl Rounded {
     }
 }
 
+/// Numbers of a block of 8-bit weights, or of inputs, that share a scale.
+pub const BLOCK_OF: usize = 32;
+
+/// Rows of inputs as signed bytes, each row with a scale of its own (its largest is 127).
+pub struct Bytes { data: Aligned<u8>, scales: Aligned<f32>, columns: usize }
+
+#[inline(always)]
+unsafe fn to_bytes_v<S: Simd>(x: *const f32, n: usize, out: *mut u8) -> f32 {
+    let flip = if S::SMALL_SIGNED { 0u8 } else { 128 };
+    let mut most = S::splat(0.0);
+    for i in (0..n).step_by(S::W) { most = S::max(most, S::abs(S::load(x.add(i)))); }
+    let mut lanes = [0f32; 16];
+    S::store(lanes.as_mut_ptr(), most);
+    let scale = lanes[..S::W].iter().fold(0f32, |a, b| a.max(*b)) / 127.0;
+    let by = S::splat(if scale > 0.0 { 1.0 / scale } else { 0.0 });
+    for block in (0..n).step_by(BLOCK_OF) {
+        let mut whole = [0i32; BLOCK_OF];
+        for v in (0..BLOCK_OF).step_by(S::W) { S::istore(whole.as_mut_ptr().add(v), S::to_int(S::mul(S::load(x.add(block + v)), by))); }
+        let line = &mut *out.add(block).cast::<[u8; BLOCK_OF]>();
+        for (y, q) in line.iter_mut().zip(&whole) { *y = (*q as u8).wrapping_add(flip); }
+    }
+    scale
+}
+dispatch!(fn to_bytes(x: *const f32, n: usize, out: *mut u8) -> f32 = to_bytes_v);
+
+impl Bytes {
+    pub fn new(rows: usize, columns: usize, x: &[f32]) -> Bytes {
+        assert!(columns % BLOCK_OF == 0 && x.len() >= rows * columns);
+        let (mut data, mut scales) = (Aligned::any(rows * columns), Aligned::any(rows));
+        let (d, s) = (Out::new(&mut data), Out::new(&mut scales));
+        pool().run(rows.div_ceil(4), &|t| for row in t * 4..((t + 1) * 4).min(rows) {
+            unsafe { *s.at(row) = to_bytes(x[row * columns..].as_ptr(), columns, d.at(row * columns)) }
+        });
+        Bytes { data, scales, columns }
+    }
+}
+
+/// y = x w + bias with weights of 8 bits where each 32 inputs of an output share a scale: ggml's Q8_0, laid out for
+/// products of a few rows with 16 outputs at once. The scales then cost next to nothing. The inputs have one scale a row.
+pub struct Blocks {
+    pub inputs: usize,
+    pub outputs: usize,
+    panels: Aligned<i8>,
+    scales: Aligned<f32>,   // [panel][block][output]
+    offsets: Aligned<f32>,  // of each output: what inputs stored plus 128 add too much, negative
+    bias: Aligned<f32>,
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn tile_blocks<S: Simd, const R: usize, const V: usize>(blocks: usize, a: *const u8, stride: usize, a_scales: *const f32, b: *const i8,
+                                                                b_scales: *const f32, offsets: *const f32, c: *mut f32, c_stride: usize) {
+    let mut sums = [[S::splat(0.0); V]; R];
+    let (mut a, mut b, mut b_scales) = (a, b, b_scales);
+    for _ in 0..blocks {
+        let mut acc = [[S::izero(); V]; R];
+        for _ in 0..BLOCK_OF / 4 {
+            for (r, row) in acc.iter_mut().enumerate() {
+                let x = S::isplat(a.add(r * stride).cast::<i32>().read_unaligned());
+                for (v, y) in row.iter_mut().enumerate() { *y = S::dot_small(*y, x, b.add(v * S::W * 4)); }
+            }
+            a = a.add(4);
+            b = b.add(V * S::W * 4);
+        }
+        for (r, row) in acc.iter().enumerate() {
+            for (v, y) in row.iter().enumerate() { sums[r][v] = S::fma(S::load(b_scales.add(v * S::W)), S::to_float(*y), sums[r][v]); }
+        }
+        b_scales = b_scales.add(V * S::W);
+    }
+    for (r, row) in sums.iter().enumerate() {
+        let by = S::splat(*a_scales.add(r));
+        for (v, x) in row.iter().enumerate() {
+            let x = if S::SMALL_SIGNED { *x } else { S::add(*x, S::load(offsets.add(v * S::W))) };
+            S::store(c.add(r * c_stride + v * S::W), S::mul(x, by));
+        }
+    }
+}
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn panel_blocks<S: Simd>(rows: usize, blocks: usize, a: *const u8, stride: usize, a_scales: *const f32, b: *const i8, b_scales: *const f32,
+                                offsets: *const f32, c: *mut f32, c_stride: usize) {
+    let mut row = 0;
+    while row < rows {
+        let n = (rows - row).min(S::ROWS);
+        by_rows!(n, tile_blocks, S, (blocks, a.add(row * stride), stride, a_scales.add(row), b, b_scales, offsets, c.add(row * c_stride), c_stride));
+        row += n;
+    }
+}
+dispatch!(fn mul_panel_blocks(rows: usize, blocks: usize, a: *const u8, stride: usize, a_scales: *const f32, b: *const i8, b_scales: *const f32,
+                              offsets: *const f32, c: *mut f32, c_stride: usize) = panel_blocks);
+
+impl Blocks {
+    /// `block(output, block, bytes)` writes the block's 32 weights and returns their scale.
+    pub fn new(inputs: usize, outputs: usize, block: &(dyn Fn(usize, usize, &mut [i8; BLOCK_OF]) -> f32 + Sync), bias: Option<&[f32]>) -> Blocks {
+        assert!(inputs % BLOCK_OF == 0);
+        let (width, blocks) = (tile().1, inputs / BLOCK_OF);
+        let count = outputs.div_ceil(width);
+        let (mut panels, mut scales, mut offsets) = (Aligned::zeroed(count * width * inputs), Aligned::zeroed(count * width * blocks), Aligned::zeroed(count * width));
+        let (p_out, s_out, o_out) = (Out::new(&mut panels), Out::new(&mut scales), Out::new(&mut offsets));
+        pool().run(count, &|p| {
+            let (panel, scales, offsets) = unsafe { (p_out.slice(p * width * inputs, width * inputs), s_out.slice(p * width * blocks, width * blocks), o_out.slice(p * width, width)) };
+            let mut bytes = [0i8; BLOCK_OF];
+            for o in 0..width.min(outputs - p * width) {
+                for b in 0..blocks {
+                    scales[b * width + o] = block(p * width + o, b, &mut bytes);
+                    offsets[o] -= scales[b * width + o] * (128 * bytes.iter().map(|x| *x as i32).sum::<i32>()) as f32;
+                    for (i, x) in bytes.iter().enumerate() { panel[((b * BLOCK_OF + i) / 4 * width + o) * 4 + i % 4] = *x; }
+                }
+            }
+        });
+        let mut padded = Aligned::zeroed(count * width);
+        if let Some(bias) = bias { padded[..outputs].copy_from_slice(bias); }
+        Blocks { inputs, outputs, panels, scales, offsets, bias: padded }
+    }
+
+    /// From float weights, rounded as ggml rounds them.
+    pub fn round(inputs: usize, outputs: usize, weight: &(dyn Fn(usize, usize) -> f32 + Sync), bias: Option<&[f32]>) -> Blocks {
+        Blocks::new(inputs, outputs, &|o, b, bytes| {
+            let values: [f32; BLOCK_OF] = std::array::from_fn(|i| weight(b * BLOCK_OF + i, o));
+            let scale = values.iter().fold(0f32, |a, x| a.max(x.abs())) / 127.0;
+            for (y, x) in bytes.iter_mut().zip(values) { *y = if scale > 0.0 { (x / scale).round() as i8 } else { 0 }; }
+            scale
+        }, bias)
+    }
+
+    pub fn apply(&self, rows: usize, x: &Bytes, y: &mut [f32], after: After) {
+        let (width, blocks) = (tile().1, self.inputs / BLOCK_OF);
+        let count = self.outputs.div_ceil(width);
+        assert!(x.columns == self.inputs && x.data.len() >= rows * self.inputs && y.len() >= rows * self.outputs);
+        let (rows_each, panels_each) = split(rows, count, self.inputs * width, 1 << 20);
+        let (row_tasks, panel_tasks) = (rows.div_ceil(rows_each), count.div_ceil(panels_each));
+        let out = Out::new(y);
+        pool().run(row_tasks * panel_tasks, &|task| unsafe {
+            let (from, first) = (task % row_tasks * rows_each, task / row_tasks * panels_each);
+            let mut tile = [0f32; BLOCK * 32];
+            for p in first..(first + panels_each).min(count) {
+                for block in (from..(from + rows_each).min(rows)).step_by(BLOCK) {
+                    let rows = BLOCK.min((from + rows_each).min(rows) - block);
+                    mul_panel_blocks(rows, blocks, x.data.as_ptr().add(block * self.inputs), self.inputs, x.scales.as_ptr().add(block),
+                                     self.panels.as_ptr().add(p * width * self.inputs), self.scales.as_ptr().add(p * width * blocks),
+                                     self.offsets.as_ptr().add(p * width), tile.as_mut_ptr(), width);
+                    let take = width.min(self.outputs - p * width);
+                    add_bias(tile.as_mut_ptr(), width, rows, self.bias.as_ptr().add(p * width));
+                    finish(after, &mut tile[..rows * width], width, rows, take, out.at(block * self.outputs + p * width), self.outputs);
+                }
+            }
+        });
+    }
+}
+
 /// A float product at one of two precisions.
 pub enum Product { Full(Linear), Rounded(Rounded) }
 
@@ -602,21 +615,24 @@ mod tests {
     }
 
     #[test]
-    fn integer_product_is_exact() {
-        let mut random = Random(9);
-        for (rows, inputs, outputs) in [(1, 1, 1), (7, 5, 3), (13, 602, 33), (50, 64, 144)] {
+    fn product_of_blocks_matches_the_definition() {
+        let mut random = Random(13);
+        for (rows, inputs, outputs) in [(1, 32, 1), (7, 96, 3), (13, 640, 33), (50, 1024, 144)] {
             for extreme in [false, true] {
-                let zero = (random.next() % 256) as u8;
-                let w: Vec<u8> = (0..inputs * outputs).map(|_| if extreme { (random.next() % 2 * 255) as u8 } else { random.next() as u8 }).collect();
-                let x: Vec<f32> = (0..rows * inputs).map(|_| if extreme { (random.next() % 2) as f32 } else { random.float() }).collect();
-                let q = Quantized::new(rows, inputs, &x);
-                let flip = matches!(level(), Level::Neon | Level::NeonDot) as i32 * 128;
+                let mut value = || if extreme { [-1.0, 1.0][(random.next() % 2) as usize] } else { random.float() };
+                let w: Vec<f32> = (0..inputs * outputs).map(|_| value()).collect();
+                let x: Vec<f32> = (0..rows * inputs).map(|_| value()).collect();
                 let mut y = vec![0f32; rows * outputs];
-                LinearI8::new(inputs, outputs, |i, o| w[i * outputs + o], zero, 1.0 / q.scale, None).apply(rows, &q, &mut y, After::Store);
-                for r in 0..rows { for o in 0..outputs {
-                    let want: i32 = (0..inputs).map(|i| ((q.data[r * q.stride + i] as i32 ^ flip) - q.zero) * (w[i * outputs + o] as i32 - zero as i32)).sum();
-                    let got = y[r * outputs + o] / (q.scale * (1.0 / q.scale));
-                    assert!((got - want as f32).abs() <= want.abs() as f32 * 1e-6, "{got} {want}");
+                Blocks::round(inputs, outputs, &|i, o| w[i * outputs + o], None).apply(rows, &Bytes::new(rows, inputs, &x), &mut y, After::Store);
+                let bytes = |v: &[f32], even: bool| { let s = v.iter().fold(0f32, |a, x| a.max(x.abs())) / 127.0; (s, v.iter().map(|x| if even { (x * (1.0 / s)).round_ties_even() } else { (x / s).round() } as i32).collect::<Vec<_>>()) };
+                for r in 0..rows { let (sx, line) = bytes(&x[r * inputs..][..inputs], true); for o in 0..outputs {
+                    let want: f64 = (0..inputs / 32).map(|b| {
+                        let qx = &line[b * 32..][..32];
+                        let column: Vec<f32> = (0..32).map(|i| w[(b * 32 + i) * outputs + o]).collect();
+                        let (sw, qw) = bytes(&column, false);
+                        sx as f64 * sw as f64 * qx.iter().zip(&qw).map(|(a, b)| a * b).sum::<i32>() as f64
+                    }).sum();
+                    assert!((y[r * outputs + o] as f64 - want).abs() < 2e-3, "{rows}x{inputs}x{outputs} {extreme}: {} {want}", y[r * outputs + o]);
                 } }
             }
         }
@@ -676,9 +692,10 @@ mod speed {
         println!("{threads} threads, {:?}: f32 {time:.1} ms for 3 steps (best {best:.1}): {:.0} GFLOPS (best {:.0})", level(), work / time / 1e6, work / best / 1e6);
         drop(layers);
         let rows = 219;
-        let layers: Vec<(LinearI8, LinearI8)> = (0..56).map(|l| (LinearI8::new(1024, 4096, |i, o| (i * o + l) as u8, 120, 1e-3, None), LinearI8::new(4096, 1024, |i, o| (i * o + l) as u8, 120, 1e-3, None))).collect();
+        let weight = |i: usize, o: usize| ((i * 7 + o * 3) % 255) as f32 - 127.0;
+        let layers: Vec<(Blocks, Blocks)> = (0..56).map(|_| (Blocks::round(1024, 4096, &weight, None), Blocks::round(4096, 1024, &weight, None))).collect();
         let (mut x, mut y) = (Aligned::of(&vec![0.1f32; rows * 1024]), Aligned::zeroed(rows * 4096));
-        let (time, best) = median(|| { let _s = pool().session(); for (a, b) in &layers { a.apply(rows, &Quantized::new(rows, 1024, &x), &mut y, After::Store); b.apply(rows, &Quantized::new(rows, 4096, &y), &mut x, After::Store); } });
+        let (time, best) = median(|| { let _s = pool().session(); for (a, b) in &layers { a.apply(rows, &Bytes::new(rows, 1024, &x), &mut y, After::Store); b.apply(rows, &Bytes::new(rows, 4096, &y), &mut x, After::Store); } });
         let work = 56.0 * 2.0 * 1024.0 * 4096.0 * rows as f64;
         println!("  8 bit {time:.1} ms (best {best:.1}): {:.0} GMAC/s (best {:.0})", work / time / 1e6, work / best / 1e6);
     }

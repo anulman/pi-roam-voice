@@ -33,17 +33,18 @@ struct Status {
 pub struct Models {
     pub dir: PathBuf,
     files: Vec<&'static ModelFile>,
+    retired: &'static [&'static str],
     status: Mutex<Status>,
 }
 
 impl Models {
     /// The models in `dir`: ready when every file is there whole.
     pub fn new(dir: PathBuf) -> Self {
-        Self::of(dir, speech_engine::MODELS.iter().collect())
+        Self::of(dir, speech_engine::MODELS.iter().collect(), speech_engine::RETIRED)
     }
 
-    fn of(dir: PathBuf, files: Vec<&'static ModelFile>) -> Self {
-        let models = Models { dir, files, status: Mutex::new(Status { state: State::Missing, done: 0, error: None }) };
+    fn of(dir: PathBuf, files: Vec<&'static ModelFile>, retired: &'static [&'static str]) -> Self {
+        let models = Models { dir, files, retired, status: Mutex::new(Status { state: State::Missing, done: 0, error: None }) };
         let have: u64 = models.files.iter().map(|file| models.present(file)).sum();
         {
             let mut status = models.status.lock().unwrap();
@@ -134,6 +135,13 @@ impl Models {
                 self.fetch(&agent, file).with_context(|| format!("downloading {}", file.path))?;
             }
             self.count();
+        }
+        for path in self.retired {
+            // A file that stays costs only disk space.
+            match fs::remove_file(self.dir.join(path)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => eprintln!("models: deleting {path}, no longer used: {error}"),
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -270,13 +278,13 @@ mod tests {
         let body: Vec<u8> = (0..100_000u32).map(|n| (n * 7 % 251) as u8).collect();
         let (url, asked) = serve(body.clone(), 60_000);
         let dir = folder("resume");
-        let models = Models::of(dir.clone(), vec![file(url, &body, None)]);
+        let models = Models::of(dir.clone(), vec![file(url, &body, None)], &[]);
         assert_eq!(models.report()["state"], "missing");
         models.fetch_all().unwrap();
         assert_eq!(fs::read(dir.join("a/model.bin")).unwrap(), body);
         assert_eq!(*asked.lock().unwrap(), ["0-99999", "60000-99999"], "the second request goes on where the first broke");
         assert_eq!(models.report()["done"], 100_000);
-        assert!(Models::of(dir.clone(), models.files.clone()).ready(), "found whole at the next start");
+        assert!(Models::of(dir.clone(), models.files.clone(), &[]).ready(), "found whole at the next start");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -285,10 +293,28 @@ mod tests {
         let body = vec![1; 1000];
         let (url, _) = serve(body.clone(), usize::MAX);
         let dir = folder("refuse");
-        let models = Models::of(dir.clone(), vec![file(url, &body, Some("0".repeat(64)))]);
+        let models = Models::of(dir.clone(), vec![file(url, &body, Some("0".repeat(64)))], &[]);
         let error = format!("{:#}", models.fetch_all().unwrap_err());
         assert!(error.contains("checksum"), "{error}");
         assert!(!dir.join("a/model.bin").exists() && models.present(models.files[0]) == 0, "nothing of it is kept");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deletes_what_earlier_versions_used_once_the_new_is_there() {
+        let body = vec![1; 1000];
+        let (url, _) = serve(body.clone(), usize::MAX);
+        let dir = folder("retire");
+        fs::create_dir_all(dir.join("a")).unwrap();
+        for name in ["a/old.bin", "a/unknown.bin"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        let there = |name: &str| dir.join(name).exists();
+        let retired = &["a/old.bin", "a/never-had.bin"];
+        Models::of(dir.clone(), vec![file(url.clone(), &body, Some("0".repeat(64)))], retired).fetch_all().unwrap_err();
+        assert!(there("a/old.bin") && there("a/unknown.bin"), "a failed download deletes nothing");
+        Models::of(dir.clone(), vec![file(url, &body, None)], retired).fetch_all().unwrap();
+        assert!(there("a/model.bin") && there("a/unknown.bin") && !there("a/old.bin"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

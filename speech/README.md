@@ -44,7 +44,23 @@ in the same place:
 | the whole sentence | 264 / 727 / 1656 ms | 42 / 88 / 194 ms |
 | the text, after the pause that ends an utterance | 97 / 293 / 749 ms | 0 ms |
 | both models from a cold disk | | 1.1 s |
-| memory | 1.4 GB | 0.9 GB |
+| memory | 1.4 GB | 1.0 GB |
+
+## How well it hears
+
+The recognizer computes what NVIDIA's model computes: the same features (NeMo's), its weights in 8 bits with a scale for
+each 32. Wrong words on recordings of [FLEURS](https://huggingface.co/datasets/google/fleurs) not used while building it
+(17,531 words), sound straight to the recognizer; NVIDIA's model at 16 bits in transcribe.cpp beside it:
+
+| | pi-speech | NVIDIA's model |
+| --- | --- | --- |
+| English, German | 5.8 %, 4.7 % | 5.4 %, 4.8 % |
+| French, Spanish, Italian, Polish | 4.5 %, 3.5 %, 1.8 %, 8.7 % | 4.4 %, 3.6 %, 1.9 %, 9.3 % |
+| noise 10 dB below the voice: English, German | 9.5 %, 14.4 % | 9.9 %, 14.6 % |
+| 30 dB quieter: English, German | 14.1 %, 5.8 % | 13.8 %, 5.7 % |
+
+**Very quiet speech gets lost before that:** the detector (`vad.rs`) hears nothing in many recordings whose voice is
+softer than about -50 dB of full scale, and what it misses is never recognized.
 
 ## API
 
@@ -94,7 +110,7 @@ Settings from the environment: `VOICE_VAD_THRESHOLD` (0.5), `VOICE_VAD_SILENCE` 
 
 ## Code
 
-- `crates/engine`: the models. The server knows `src/lib.rs` only: say a sentence, transcribe samples.
+- `crates/engine`: the models, Supertonic's from ONNX files (`onnx.rs`), Parakeet's from a GGUF file (`gguf.rs`). The server knows `src/lib.rs` only: say a sentence, transcribe samples.
 - `crates/server`: everything else. `segmenter.rs` cuts utterances, `vad.rs` hears speech, `speech.rs` loads, unloads and
   decodes ahead, `rooms.rs`, `listen.rs`, `stream.rs` and `api.rs` serve, `socket.rs` is one client's queue, `models.rs`
   downloads.

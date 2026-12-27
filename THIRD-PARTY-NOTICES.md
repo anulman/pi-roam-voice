@@ -28,10 +28,11 @@ saying that a machine made it. The licence's own words count, not this summary.
 ## Parakeet TDT 0.6B v3: speech to text
 
 "[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)" by NVIDIA Corporation, licensed under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: exported to ONNX and quantized to 8 bits by the
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project, taken from
-[csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8),
-commit `2bda32ec70b097a55adaa07d9a7173915b43cc78`. It comes as it is, without warranties (section 5 of the licence).
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: converted
+to the GGUF format and quantized to 8 bits by [handy-computer](https://huggingface.co/handy-computer) for
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), from NVIDIA's commit `6d590f7`; taken from
+[handy-computer/parakeet-tdt-0.6b-v3-gguf](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf), commit
+`d8d8c32cb2017c57e5307767343e97870f8a7f53`. It comes as it is, without warranties (section 5 of the licence).
 NVIDIA does not endorse this plugin.
 
 ## Silero VAD v4: where speech begins and ends

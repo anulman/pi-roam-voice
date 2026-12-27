@@ -70,7 +70,7 @@ fn tensor(bytes: &[u8]) -> Result<(&str, Tensor<'_>)> {
 
 /// Tells the system that these bytes of a mapped file are not needed in memory any more: a model is copied tensor by
 /// tensor, and file and copy together would double what loading takes.
-fn done_with(_bytes: &[u8]) {
+pub fn done_with(_bytes: &[u8]) {
     #[cfg(unix)]
     unsafe {
         let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
@@ -86,14 +86,6 @@ impl Tensor<'_> {
         done_with(self.raw);
         ensure!(out.len() == self.shape.iter().product::<usize>(), "a tensor of the wrong size");
         Ok(out)
-    }
-    /// 8-bit values as bytes, and whether they are signed.
-    pub fn quantized(&self) -> Result<(Vec<u8>, bool)> {
-        ensure!(self.kind == 2 || self.kind == 3, "not an 8-bit tensor");
-        let out: Vec<u8> = if self.raw.is_empty() { self.ints.iter().map(|x| *x as u8).collect() } else { self.raw.to_vec() };
-        done_with(self.raw);
-        ensure!(out.len() == self.shape.iter().product::<usize>(), "a tensor of the wrong size");
-        Ok((out, self.kind == 3))
     }
 }
 
