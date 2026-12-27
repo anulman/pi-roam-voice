@@ -77,16 +77,20 @@ export function SpeechSettings({ held, readOnly }: Props) {
 				<ErrorLine text={action.error} />
 			</RowList>
 			<RowNote data={{ "data-speech-licences": "" }}>
-				{t("licenceTerms")}{" "}
-				<Link href={VOICES_LICENCE} rel="noopener noreferrer" target="_blank">
-					{t("licenceVoices")}
-				</Link>
+				{t("licenceTerms")} <NoteLink href={VOICES_LICENCE}>{t("licenceVoices")}</NoteLink>
 				{" · "}
-				<Link href={RECOGNIZER} rel="noopener noreferrer" target="_blank">
-					{t("licenceRecognizer")}
-				</Link>
+				<NoteLink href={RECOGNIZER}>{t("licenceRecognizer")}</NoteLink>
 			</RowNote>
 		</>
+	);
+}
+
+/** A link within a note, as small as its text. */
+function NoteLink({ href, children }: { readonly href: string; readonly children: string }) {
+	return (
+		<Link href={href} rel="noopener noreferrer" style={{ fontSize: "inherit" }} target="_blank">
+			{children}
+		</Link>
 	);
 }
 
@@ -111,12 +115,8 @@ function Here({ held, readOnly }: Props) {
 		);
 	return (
 		<>
-			<ValueRow
-				data={{ "data-speech-own": "unasked" }}
-				description={t("setUpHint")}
-				label={t("ownState")}
-				value={t("ownUnasked")}
-			/>
+			<ValueRow data={{ "data-speech-own": "unasked" }} label={t("ownState")} value={t("ownUnasked")} />
+			<RowNote>{t("setUpHint")}</RowNote>
 			{manage === undefined ? null : (
 				<ActionRow
 					data={{ "data-speech-set-up": "" }}
@@ -155,10 +155,7 @@ function Elsewhere({ held, readOnly }: Props) {
 	return (
 		<>
 			<RowNote data={{ "data-speech-elsewhere": "" }}>
-				{t("elsewhereHint")}{" "}
-				<Link href={ELSEWHERE} rel="noopener noreferrer" target="_blank">
-					{t("elsewhereHow")}
-				</Link>
+				{t("elsewhereHint")} <NoteLink href={ELSEWHERE}>{t("elsewhereHow")}</NoteLink>
 			</RowNote>
 			<AutosaveRow
 				check={(text) => (ADDRESS.test(text) ? undefined : t("addressInvalid"))}
