@@ -34,9 +34,9 @@ Needs Pi Roam 1.13 or newer. Into a running Pi: **Add plugin** on the Plugins pa
 pi-roam plugin install https://github.com/badlogic/pi-roam-voice@release
 ```
 
-The `release` branch is the plugin with its speech server for every system, made by CI at each release. `main` is the
-source: without the executables, so there the speech service can only be at an address, until you build one
-(`speech/README.md`).
+The `release` branch is the plugin with its speech server for every system, made by CI at each release. **It appears with
+the next release; until then install without `@release`.** That is `main`, the source: without the executables, so there
+the speech service can only be at an address, until you build one (`speech/README.md`).
 
 The plugin has no runtime dependencies (Pi Roam, React and Elanor are the running Pi's). Its `devDependencies` point
 at a local release of Pi Roam (`file:` tarballs on the author's machine), for checking and testing only. To develop it
