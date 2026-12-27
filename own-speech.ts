@@ -4,7 +4,7 @@
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
-import { contribute, type FacetHost, method, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
+import { contribute, type FacetHost, method, num, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { OwnProgress } from "./contract.ts";
 import { executableName, OFF, type OwnAddress, OwnProcess } from "./own-process.ts";
@@ -13,9 +13,16 @@ import { VoiceStore } from "./store.ts";
 
 /** What the plugin's own speech server is doing (on the server, for as long as the Pi runs). */
 export const OwnSpeech = voicePlugin.local("own-speech", {
-	version: 1,
+	version: 2,
 	params: {},
-	members: { progress: OwnProgress, tryAgain: method() },
+	members: {
+		progress: OwnProgress,
+		/** How many bytes its models take on the disk; 0: none are there. */
+		stored: num(),
+		tryAgain: method(),
+		/** Stops it and deletes its models. */
+		removeModels: method(),
+	},
 });
 
 /** The one running (its token never leaves this module's callers on the server). */
@@ -43,18 +50,32 @@ export function serveOwnSpeech(host: FacetHost<PiRoamPrincipal>): void {
 		const rows = self.liveQuery(store.own.all, {}, { first: 1 });
 		const wanted = self.derive([rows], ([{ rows: found }]) => found[0]?.on ?? false);
 		const progress = self.writable<OwnProgress>({ ...OFF, supported: false });
+		const stored = self.writable(0);
+		const count = async (process: OwnProcess) => {
+			const bytes = await process.stored();
+			if (current === process) stored.set(bytes);
+		};
 		const own = self.open(
 			async () => {
 				const file = await executable();
+				let phase: OwnProgress["phase"] = "off";
 				const process = new OwnProcess({
 					file,
 					// The cache: all of it can be downloaded again.
 					folder: join(runtime.value.cacheDir, "badlogic.voice"),
-					onProgress: (next) => progress.set({ ...next, supported: file !== undefined }),
+					onProgress: (next) => {
+						// Unloaded, it still tells that it stopped: nobody listens any more.
+						if (current !== process) return;
+						// The phase alone says when the files changed for good; a download's own progress is `progress`.
+						if (next.phase !== phase) void count(process).catch(() => {}); // unloaded meanwhile: nobody reads it
+						phase = next.phase;
+						progress.set({ ...next, supported: file !== undefined });
+					},
 					log: (line) => console.log(`[badlogic.voice speech] ${line}`),
 				});
 				progress.set({ ...OFF, supported: file !== undefined });
 				current = process;
+				await count(process);
 				return process;
 			},
 			async (process) => {
@@ -71,8 +92,14 @@ export function serveOwnSpeech(host: FacetHost<PiRoamPrincipal>): void {
 		});
 		return {
 			progress: self.derive([progress], ([value]) => value),
+			stored: self.derive([stored], ([value]) => value),
 			tryAgain: async () => {
 				own.value.retry();
+				return null;
+			},
+			removeModels: async () => {
+				await own.value.removeModels();
+				await count(own.value);
 				return null;
 			},
 		};

@@ -196,6 +196,8 @@ export const VoiceService = voicePlugin.remote("service", {
 		setup: Setup,
 		/** Whether the caller may set it up: Manage on the speech service, an Admin of Global. */
 		manage: bool(),
+		/** How many bytes this machine's models take on the disk (0: none; 0 too for who may not manage it). */
+		stored: num(),
 	},
 	methods: {
 		refresh: method(),
@@ -204,6 +206,11 @@ export const VoiceService = voicePlugin.remote("service", {
 		 * download its models and start; again: tries what failed again. For whoever may manage the speech service.
 		 */
 		setUp: method(),
+		/**
+		 * Stops this machine's speech server, deletes its models and forgets the acceptance: voice mode here is as
+		 * before its setup. Refused while it starts or downloads. For whoever may set it up.
+		 */
+		removeModels: method(),
 		roomUrl: method(obj({ session: SessionId, conversation: ConversationKey }), obj({ url: str() })),
 	},
 });

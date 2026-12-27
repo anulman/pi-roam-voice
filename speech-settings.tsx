@@ -8,6 +8,7 @@
 import { Link } from "@earendil-works/elanor-react";
 import {
 	ActionRow,
+	ConfirmSheet,
 	ErrorLine,
 	PickRow,
 	RowList,
@@ -18,6 +19,7 @@ import {
 	useMessages,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
+import { useState } from "react";
 import { AutosaveRow } from "./autosave-row.tsx";
 import { type OwnProgress, type SpeechKind, VoiceService } from "./contract.ts";
 import { RECOGNIZER, VOICES_LICENCE } from "./licences.ts";
@@ -72,6 +74,7 @@ export function SpeechSettings({ held, readOnly }: Props) {
 					/>
 				) : null}
 				{own ? <Here held={held} readOnly={readOnly} /> : <Elsewhere held={held} readOnly={readOnly} />}
+				{manage === undefined ? null : <RemoveModels own={own} />}
 				<ErrorLine text={action.error} />
 			</RowList>
 			<RowNote data={{ "data-speech-licences": "" }}>
@@ -126,6 +129,43 @@ function Here({ held, readOnly }: Props) {
 				/>
 			)}
 			<ErrorLine text={action.error} />
+		</>
+	);
+}
+
+/** What the row reads of the service: what its models take, and whether it is still at work on them. */
+const STORED_READ = ["stored", "setup"] as const;
+
+/** The row that takes the downloaded models away, where some are; asked first. */
+function RemoveModels({ own }: { readonly own: boolean }) {
+	const { t } = useMessages(messages);
+	const [asking, setAsking] = useState(false);
+	const service = useHeld(VoiceService, NO_PARAMS, STORED_READ);
+	if (service.kind !== "ready") return null;
+	const { stored, setup } = service.held.data;
+	if (stored === 0 && !asking) return null;
+	const busy = setup.state === "downloading" || setup.state === "starting";
+	const gigabytes = (stored / 1e9).toFixed(1);
+	return (
+		<>
+			<ActionRow
+				danger
+				data={{ "data-speech-remove": busy ? "busy" : "" }}
+				disabled={busy}
+				label={t("remove")}
+				onChoose={() => setAsking(true)}
+			/>
+			{busy ? <RowNote>{t("removeBusy")}</RowNote> : null}
+			{asking ? (
+				<ConfirmSheet
+					act={t("removeAct")}
+					data={{ "data-speech-remove-sheet": "" }}
+					onClose={() => setAsking(false)}
+					onConfirm={(ctx) => service.held.plain.removeModels(ctx)}
+					text={own ? t("removeText", gigabytes) : t("removeTextElsewhere", gigabytes)}
+					title={t("removeTitle")}
+				/>
+			) : null}
 		</>
 	);
 }

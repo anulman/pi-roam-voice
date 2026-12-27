@@ -4,7 +4,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { access, chmod, copyFile, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -91,9 +91,16 @@ export class OwnProcess {
 	#child: ChildProcess | undefined;
 	#running: Promise<void> | undefined;
 	#wake: () => void = () => {};
+	/** Its models are being removed: nothing starts meanwhile. */
+	#removal: Promise<void> | undefined;
 
 	constructor(options: OwnOptions) {
 		this.#options = options;
+	}
+
+	/** The folder of its models, nobody else's. */
+	get #modelsFolder(): string {
+		return join(this.#options.folder, "models");
 	}
 
 	/** The server's address once it can speak and listen. */
@@ -106,11 +113,42 @@ export class OwnProcess {
 		if (this.#closed || wanted === this.#wanted) return;
 		this.#wanted = wanted;
 		this.#wake();
-		if (wanted)
-			this.#running ??= this.#run().finally(() => {
-				this.#running = undefined;
-			});
+		if (wanted) this.#start();
 		else void this.#stop();
+	}
+
+	#start(): void {
+		if (this.#removal !== undefined) return;
+		this.#running ??= this.#run().finally(() => {
+			this.#running = undefined;
+		});
+	}
+
+	/** Stops the server and deletes its models. One wanted again meanwhile starts once they are gone. */
+	removeModels(): Promise<void> {
+		this.#removal ??= (async () => {
+			this.want(false);
+			await this.#running;
+			await rm(this.#modelsFolder, { recursive: true, force: true, maxRetries: 5 });
+		})().finally(() => {
+			this.#removal = undefined;
+			if (this.#wanted) this.#start();
+		});
+		return this.#removal;
+	}
+
+	/** How many bytes its models take, a broken download's parts included. */
+	async stored(): Promise<number> {
+		const entries = await readdir(this.#modelsFolder, { recursive: true, withFileTypes: true }).catch(() => []);
+		const sizes = entries
+			.filter((entry) => entry.isFile())
+			.map((entry) =>
+				stat(join(entry.parentPath, entry.name)).then(
+					({ size }) => size,
+					() => 0,
+				),
+			);
+		return (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
 	}
 
 	/** Tries again now: a failed download, or a server waiting to be started again. */
@@ -153,7 +191,7 @@ export class OwnProcess {
 				problem = error instanceof Error ? error.message : String(error);
 			}
 			await this.#stop();
-			if (!this.#wanted) break;
+			if (!this.#wanted || this.#removal !== undefined) break;
 			if (Date.now() - started > STEADY_MS) wait = first;
 			this.#options.log(`the speech server stopped (${problem}); starting it again in ${wait / 1000} s`);
 			this.#say("failed", { problem });
@@ -171,7 +209,7 @@ export class OwnProcess {
 		const token = randomBytes(32).toString("hex");
 		const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => PASSED.test(name)));
 		if (!this.#wanted) return "not wanted";
-		const child = spawn(path, ["serve", "--with-parent", "--data", join(folder, "models")], {
+		const child = spawn(path, ["serve", "--with-parent", "--data", this.#modelsFolder], {
 			env: { ...env, VOICE_TOKEN: token, HOST: "127.0.0.1", PORT: "0" },
 			stdio: ["pipe", "pipe", "pipe"],
 			windowsHide: true,

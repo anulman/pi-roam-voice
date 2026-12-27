@@ -140,6 +140,31 @@ describe("the plugin's own speech server", () => {
 		if (existsSync(join(k.at, "models", "pids"))) assert.deepEqual(pids(k.at).filter(runs), []);
 	});
 
+	it("removes its models once it stopped, and starts again if it is wanted meanwhile", async () => {
+		const { at, said } = keeper("removed");
+		assert.equal(await own!.stored(), 0, "none yet");
+		own!.want(true);
+		await poll(() => own!.address !== undefined, "ready");
+		const [pid] = pids(at);
+		await writeFile(join(at, "models", "big"), "x".repeat(1000));
+		assert.ok((await own!.stored()) > 1000);
+		await own!.removeModels();
+		assert.equal(runs(pid!), false, "it stopped first");
+		assert.deepEqual(
+			[await own!.stored(), existsSync(join(at, "models")), existsSync(join(at, "bin"))],
+			[0, false, true],
+		);
+		assert.equal(said.at(-1)?.phase, "off");
+		// Asked for while they are removed: it waits, then downloads anew.
+		own!.want(true);
+		await poll(() => own!.address !== undefined, "ready again");
+		const removed = own!.removeModels();
+		own!.want(true);
+		await removed;
+		await poll(() => own!.address !== undefined, "ready a third time");
+		assert.equal(pids(at).length, 1, "the folder is new");
+	});
+
 	it("runs a copy by its content, the older ones removed", async () => {
 		const bin = join(folder, "copies");
 		const one = join(folder, "one");

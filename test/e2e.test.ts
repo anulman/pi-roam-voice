@@ -14,6 +14,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
 import {
 	type Ctx,
@@ -361,8 +363,9 @@ describe("the speech service run on this machine", () => {
 			assert.equal(service.configured.value, true);
 			const ref = await ctx.get(SpeechKind.contract, { workspace: place, thing: speech as never });
 			assert.equal(ref.setOwn, undefined, "a Viewer changes nothing");
-			assert.deepEqual([service.setup.value.state, service.manage.value], ["ready", false]);
+			assert.deepEqual([service.setup.value.state, service.manage.value, service.stored.value], ["ready", false, 0]);
 			await assert.rejects(service.setUp(ctx), /needs Manage on the speech service/);
+			await assert.rejects(service.removeModels(ctx), /needs Manage on the speech service/);
 		});
 		await asAdmin(async (ref, ctx) => {
 			await ref.setOwn!({ own: false }, ctx);
@@ -381,6 +384,44 @@ describe("the speech service run on this machine", () => {
 		await as(leo, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
 			await until(service.voices, (voices) => voices?.voices.length === 2, within("the address's voices", ctx));
+		});
+	});
+
+	it("removes its models and the acceptance: as before the setup, also where it ran before one was asked for", async () => {
+		const setUpHere = (ctx: Ctx<PiRoamPrincipal>) =>
+			ctx.get(VoiceService, {}).then(async (service) => {
+				await service.setUp(ctx);
+				await until(service.setup, ({ state }) => state === "ready", within("ready", ctx));
+				await until(service.stored, (bytes) => bytes > 0, within("its models counted", ctx));
+				return service;
+			});
+		const removed = (service: Awaited<ReturnType<typeof setUpHere>>, ctx: Ctx<PiRoamPrincipal>) =>
+			Promise.all([
+				until(service.setup, ({ state }) => state === "unasked", within("as before the setup", ctx)),
+				until(service.stored, (bytes) => bytes === 0, within("nothing left", ctx)),
+				until(service.configured, (usable) => !usable, within("not usable", ctx)),
+			]);
+		await asAdmin(async (ref, ctx) => {
+			const service = await setUpHere(ctx);
+			await service.removeModels(ctx);
+			await removed(service, ctx);
+			assert.deepEqual([ref.own!.value, ref.asked!.value, ref.ownProgress!.value.phase], [true, false, "off"]);
+			await setUpHere(ctx);
+		});
+		// As a Pi that ran it here before the licence was asked for left it: running, no row of an acceptance.
+		const store = new DatabaseSync(join(t.dataDir, "server", "store.sqlite"), { timeout: 5000 });
+		const gone = store.prepare('DELETE FROM "badlogic.voice.store:badlogic.voice.setups"').run();
+		store.close();
+		assert.equal(gone.changes, 1);
+		await asAdmin(async (ref, ctx) => {
+			const service = await ctx.get(VoiceService, {});
+			assert.deepEqual([service.setup.value.state, ref.asked!.value], ["ready", true], "it goes on");
+			await service.removeModels(ctx);
+			await removed(service, ctx);
+			assert.equal(ref.own!.value, true);
+			await setUpHere(ctx);
+			await ref.setOwn!({ own: false }, ctx);
+			await until(ref.ownProgress!, (now) => now.phase === "off", within("it stopped", ctx));
 		});
 	});
 });

@@ -50,6 +50,8 @@ export const VoiceStore = voicePlugin.local("store", {
 		choose: method(obj({ speech: str(), here: bool() })),
 		/** Keeps that `by` accepted `LICENCE` for a speech service (the first stays), and has it run here. */
 		accept: method(obj({ speech: str(), by: str() })),
+		/** Takes an acceptance back: it runs here no more until somebody accepts again; the place chosen stays. */
+		forget: method(obj({ speech: str() })),
 		clearSpeech: method(obj({ speech: str() })),
 	},
 });
@@ -123,6 +125,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					if (row?.licence === LICENCE) tx.update(setups, { speech }, { here: true });
 					else tx.put(setups, { speech, here: true, licence: LICENCE, by, at: Date.now() });
 					tx.put(owns, { speech, on: true });
+					return null;
+				}, ctx),
+			forget: ({ speech }, ctx) =>
+				self.tx(async (tx) => {
+					const here = (await tx.get(setups, { speech }))?.here ?? (await tx.get(owns, { speech }))?.on ?? true;
+					tx.put(setups, { speech, here, licence: "", by: "", at: 0 });
+					tx.put(owns, { speech, on: false });
 					return null;
 				}, ctx),
 			setSpeech: ({ speech, url, token }, ctx) =>

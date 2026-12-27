@@ -6,6 +6,8 @@
   token, no domain. After an install, the first tap on the microphone shows an admin what is downloaded (1.1 GB) and
   the voices' licence to accept; the download goes on in the background, and voice mode starts by itself once it is done.
   The Speech service's Settings have the same button. On a fast PC it starts to speak in 40 to 150 ms, and the text is there the moment you stop.
+- **Remove downloaded models** in the Speech service's Settings frees the 1.1 GB; the next tap on a microphone sets voice
+  mode up again.
 - It can run on another machine instead: give its address and token. The Pi says when what answers there is no
   `pi-speech`, too old, or not ready.
 - Agents that are Admin of Global can choose it (`badlogic__voice__speech__configure`'s `own`); a person accepts the

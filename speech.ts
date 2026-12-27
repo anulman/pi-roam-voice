@@ -97,6 +97,8 @@ export async function currentSpeech(ctx: Ctx): Promise<SpeechAddress | undefined
 		const address = ownAddress();
 		return address && { speech: own.speech, url: address.url, ownToken: address.token };
 	}
+	// This machine was chosen, but nobody accepted yet: an address of before isn't used instead.
+	if ((await store.setups.all.page({}, 10, ctx)).items.some((row) => row.here)) return undefined;
 	const rows = (await store.speeches.all.page({}, 10, ctx)).items;
 	return rows.find((row) => row.url !== "" && row.token !== "");
 }
@@ -129,9 +131,10 @@ export function setupOf(
 		problem: null,
 		...change,
 	});
+	// Not accepted, or no longer (its models are being removed): whatever still runs is on its way out.
+	if (where.own && !where.asked) return at("unasked");
 	if (configured) return at("ready");
 	if (!where.own) return at("elsewhere");
-	if (!where.asked) return at("unasked");
 	const { phase, done, total, problem } = progress;
 	if (phase === "failed") return at("failed", { problem });
 	if (phase !== "downloading") return at("starting");
@@ -319,6 +322,19 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 					(answer) => answer?.kind === SpeechKind.name && answer.ticks.includes("manage"),
 				),
 			);
+			const person = principal.kind === "person" ? principal.person : "";
+			/** The speech service, for a person who may manage it; else refused. */
+			const managed = async (ctx: Ctx): Promise<SpeechId> => {
+				// As the caller: the kind has Manage's `setOwn` only for whoever may manage it.
+				const thing = (await store.speeches.all.page({}, 1, ctx)).items[0]?.speech as SpeechId | undefined;
+				const ref =
+					thing && (await ctx.get(SpeechKind.contract, { workspace: PI_WORKSPACE, thing }).catch(() => undefined));
+				if (thing === undefined || ref?.setOwn === undefined || principal.kind !== "person")
+					throw forbidden(
+						"badlogic.voice: setting voice mode up or removing it needs Manage on the speech service",
+					);
+				return thing;
+			};
 			return {
 				configured: state.configured,
 				voices: state.voices,
@@ -328,18 +344,26 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 				setup: self.derive([state.setup, manage], ([now, may]) => (may ? now : { ...now, problem: null })),
 				manage,
 				setUp: async (ctx) => {
-					// As the caller: the kind has Manage's `setOwn` only for whoever may manage it.
-					const thing = (await store.speeches.all.page({}, 1, ctx)).items[0]?.speech as SpeechId | undefined;
-					const ref =
-						thing &&
-						(await ctx.get(SpeechKind.contract, { workspace: PI_WORKSPACE, thing }).catch(() => undefined));
-					if (thing === undefined || ref?.setOwn === undefined || principal.kind !== "person")
-						throw forbidden("badlogic.voice: setting voice mode up needs Manage on the speech service");
-					await store.accept({ speech: thing, by: principal.person }, ctx);
+					const speech = await managed(ctx);
+					await store.accept({ speech, by: person }, ctx);
 					await own.tryAgain(ctx);
 					await state.refresh(ctx);
 					return null;
 				},
+				removeModels: async (ctx) => {
+					const speech = await managed(ctx);
+					const { phase } = own.progress.value;
+					if (phase === "starting" || phase === "downloading")
+						throw forbidden(
+							"badlogic.voice: the models can't be removed while they download or the server starts",
+						);
+					// First the acceptance: from here on nothing starts it again, and everyone's voice mode ends.
+					await store.forget({ speech }, ctx);
+					await own.removeModels(ctx);
+					await state.refresh(ctx);
+					return null;
+				},
+				stored: self.derive([own.stored, manage], ([bytes, may]) => (may ? bytes : 0)),
 				refresh: (ctx) => state.refresh(ctx),
 				roomUrl: async ({ session, conversation }, ctx) => {
 					// The calling sign-in, not the object's principal: one object serves every sign-in of the person.

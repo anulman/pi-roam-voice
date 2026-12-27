@@ -131,7 +131,7 @@ const NO_PARAMS = {};
  */
 const remembered = new Set<string>();
 
-/** Why the microphone can't be used, by conversation, where it was asked for before voice mode was ready. */
+/** Why voice mode can't start or ended, by conversation: the microphone refused ahead, its models removed. */
 const refused = new Map<string, string>();
 
 /** As a page opened anew (tests). */
@@ -214,6 +214,17 @@ function VoiceControl({
 		return () => removeEventListener("pointerdown", touched, { capture: true });
 	}, [blocked, engine]);
 
+	// Its models were removed while it listened: it ends here with a sentence, and starts nowhere by itself.
+	const removed = on && setup?.state === "unasked";
+	const removedText = t("removedWhileOn");
+	useEffect(() => {
+		if (!removed) return;
+		remembered.clear();
+		refused.set(key, removedText);
+		engine.stop();
+		live.changed();
+	}, [removed, removedText, engine, key]);
+
 	// It became ready with the sheet open: voice mode starts, the sheet has nothing more to say.
 	const open = sheet.isOpen(SETUP);
 	useEffect(() => {
@@ -233,6 +244,7 @@ function VoiceControl({
 	const press = () => {
 		if (tap === "toggle") return toggle();
 		if (tap === "forget") return forget();
+		refused.delete(key);
 		if (tap !== "ask") wait();
 		if (tap !== "wait-quietly") sheet.open(SETUP);
 	};

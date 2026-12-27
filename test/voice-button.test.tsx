@@ -61,10 +61,12 @@ function service(
 	{
 		setup = standInValue<JsonValue>(setupAt(configured ? "ready" : "elsewhere") as unknown as JsonValue),
 		manage = true,
-	}: { setup?: ReturnType<typeof standInValue<JsonValue>>; manage?: boolean } = {},
+		stored = 0,
+	}: { setup?: ReturnType<typeof standInValue<JsonValue>>; manage?: boolean; stored?: number } = {},
 ): StandIn {
 	const on = standInValue(configured);
 	const may = standInValue(manage);
+	const bytes = standInValue(stored);
 	const voices = standInValue<JsonValue>(configured && failed === null ? (VOICES as unknown as JsonValue) : null);
 	const failure = standInValue<JsonValue>(failed as unknown as JsonValue);
 	const version = standInValue<JsonValue>(failed === null ? "0.2.0" : null);
@@ -79,6 +81,9 @@ function service(
 					version: version.watch(self) as never,
 					setup: setup.watch(self) as never,
 					manage: may.watch(self),
+					stored: bytes.watch(self),
+					removeModels: (ctx) =>
+						calls.answer({ contract: VoiceService.name, params, method: "removeModels", args: null }, ctx),
 					setUp: (ctx) => calls.answer({ contract: VoiceService.name, params, method: "setUp", args: null }, ctx),
 					refresh: (ctx) =>
 						calls.answer({ contract: VoiceService.name, params, method: "refresh", args: null }, ctx),
@@ -223,6 +228,7 @@ async function speechSettings(
 	data: { own: boolean; asked?: boolean; url?: string; tokenSet?: boolean },
 	progress: Partial<OwnProgress> = {},
 	failure: ServiceFailure | null = null,
+	more: Parameters<typeof service>[2] = {},
 ) {
 	const calls: unknown[] = [];
 	const held = {
@@ -242,7 +248,7 @@ async function speechSettings(
 			},
 		},
 	};
-	const p = await open([service(true, failure)]);
+	const p = await open([service(true, failure, more)]);
 	const props = { held, readOnly: false } as unknown as Parameters<typeof SpeechSettings>[0];
 	p.render(<SpeechSettings {...props} />);
 	return { p, calls };
@@ -431,6 +437,27 @@ it("says a failure and tries again; one who can't manage it reads who can", asyn
 	} finally {
 		mic.restore();
 	}
+});
+
+it("removes the downloaded models once asked; not while they download, nor where none are", async () => {
+	const { p } = await speechSettings({ own: true }, { phase: "ready" }, null, { stored: 1.13e9 });
+	await p.user.click(await p.screen.findByText("Remove downloaded models"));
+	await p.screen.findByText(/stops for everyone on this Pi until someone sets it up again\. 1\.1 GB is freed/);
+	const removals = () => p.log.calls.filter((call) => call.method === "removeModels").length;
+	assert.equal(removals(), 0);
+	await p.user.click(await p.screen.findByRole("button", { name: "Remove" }));
+	await waitFor(() => assert.equal(removals(), 1));
+	await page?.close(context);
+
+	const setup = standInValue<JsonValue>(value(setupAt("downloading", { percent: 5, total: 1070e6 })));
+	const busy = await speechSettings({ own: true }, { phase: "downloading" }, null, { stored: 5e7, setup });
+	await busy.p.screen.findByText(/once the download is done/);
+	assert.ok(document.querySelector('[data-speech-remove="busy"]'));
+	await page?.close(context);
+
+	const none = await speechSettings({ own: true, asked: false });
+	await none.p.screen.findByText("Not set up");
+	assert.ok(document.querySelector("[data-speech-remove]") === null);
 });
 
 it("knows what a failure is about", () => {

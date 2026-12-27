@@ -68,6 +68,9 @@ Who isn't an Admin of Global reads who can do it. A failure is said, tried again
 again**. An agent can choose this machine (`badlogic__voice__speech__configure`, `own: true`), but not accept the licence.
 Who accepted and when is kept in the plugin's `setups` table.
 
+- **Remove downloaded models** in the Settings, for who may manage it (people, not agents): stops the server for everyone,
+  deletes `badlogic.voice/models` and forgets the acceptance, so the next tap on a microphone asks again. Not while it
+  downloads.
 - Its models go into the Pi's cache folder (`badlogic.voice/models`), each file checked; a download that broke goes on
   where it stopped. The Settings show how far it is, then the server's version and voices.
 - It listens on 127.0.0.1 only, on a free port, with a token made at each start. It starts and ends with the Pi, and is

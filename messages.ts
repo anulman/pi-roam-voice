@@ -52,6 +52,15 @@ export const messages = voicePlugin.messages({
 		setupFailedReader:
 			"It tries again by itself. If it stays like this, an admin of this Pi can look at it in Global's Settings under Speech service.",
 		setupRetry: "Try again",
+		remove: "Remove downloaded models",
+		removeTitle: "Remove the downloaded models?",
+		removeText: (gigabytes: string) =>
+			`Voice mode stops for everyone on this Pi until someone sets it up again. ${gigabytes} GB is freed; setting it up downloads it again and asks for the voices' licence again.`,
+		removeTextElsewhere: (gigabytes: string) =>
+			`${gigabytes} GB is freed. Voice mode goes on: its speech server runs on another machine.`,
+		removeAct: "Remove",
+		removeBusy: "The downloaded models can be removed once the download is done.",
+		removedWhileOn: "Voice mode ended: its models were removed from this Pi. Tap the microphone to set it up again.",
 		troubleSpace: "There isn't enough free space on this Pi's machine: the download needs 1.1 GB.",
 		troubleConnection: "The download couldn't be reached, or the connection broke. Is this Pi's machine online?",
 		troubleChecksum: "A file arrived damaged. It was thrown away and will be downloaded again.",
@@ -178,6 +187,16 @@ export const messages = voicePlugin.messages({
 		setupFailedReader:
 			"Es wird von selbst wieder versucht. Bleibt es so, kann ein Admin dieses Pi in den Einstellungen von Global unter Sprachdienst nachsehen.",
 		setupRetry: "Noch einmal versuchen",
+		remove: "Heruntergeladene Modelle entfernen",
+		removeTitle: "Heruntergeladene Modelle entfernen?",
+		removeText: (gigabytes: string) =>
+			`Der Sprachmodus endet für alle auf diesem Pi, bis ihn jemand wieder einrichtet. ${gigabytes} GB werden frei; das Einrichten lädt sie wieder herunter und fragt wieder nach der Lizenz der Stimmen.`,
+		removeTextElsewhere: (gigabytes: string) =>
+			`${gigabytes} GB werden frei. Der Sprachmodus läuft weiter: Sein Sprachserver ist auf einer anderen Maschine.`,
+		removeAct: "Entfernen",
+		removeBusy: "Die heruntergeladenen Modelle lassen sich entfernen, sobald der Download fertig ist.",
+		removedWhileOn:
+			"Der Sprachmodus ist zu Ende: Seine Modelle wurden von diesem Pi entfernt. Ein Tipp auf das Mikrofon richtet ihn wieder ein.",
 		troubleSpace: "Auf der Maschine dieses Pi ist nicht genug Platz: Der Download braucht 1,1 GB.",
 		troubleConnection:
 			"Der Download war nicht erreichbar, oder die Verbindung brach ab. Ist die Maschine dieses Pi online?",
