@@ -4,6 +4,7 @@
 // server once and is kept in Secrets), and whether the service answers, with its engines and voices. Admins of Global
 // change it (Manage); everyone else reads the address and whether it is set.
 
+import { Link } from "@earendil-works/elanor-react";
 import {
 	ErrorLine,
 	PickRow,
@@ -75,18 +76,6 @@ export function SpeechSettings({ held, readOnly }: ThingSettingsProps<typeof Spe
 				/>
 			) : null}
 			<ErrorLine text={action.error} />
-			{ownProgress.supported || own ? (
-				<RowNote data={{ "data-speech-licences": "" }}>
-					{t("licenceTerms")}{" "}
-					<a href={VOICES_LICENCE} rel="noopener" target="_blank">
-						{t("licenceVoices")}
-					</a>
-					{" · "}
-					<a href={RECOGNIZER} rel="noopener" target="_blank">
-						{t("licenceRecognizer")}
-					</a>
-				</RowNote>
-			) : null}
 			{own ? (
 				<ValueRow
 					data={{ "data-speech-own": ownProgress.phase }}
@@ -102,6 +91,18 @@ export function SpeechSettings({ held, readOnly }: ThingSettingsProps<typeof Spe
 				label={t("voices")}
 				value={count ?? (data?.failure ? t("unreachable", data.failure) : "…")}
 			/>
+			{ownProgress.supported || own ? (
+				<RowNote data={{ "data-speech-licences": "" }}>
+					{t("licenceTerms")}{" "}
+					<Link href={VOICES_LICENCE} rel="noopener noreferrer" target="_blank">
+						{t("licenceVoices")}
+					</Link>
+					{" · "}
+					<Link href={RECOGNIZER} rel="noopener noreferrer" target="_blank">
+						{t("licenceRecognizer")}
+					</Link>
+				</RowNote>
+			) : null}
 		</RowList>
 	);
 }

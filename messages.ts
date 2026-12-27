@@ -34,7 +34,8 @@ export const messages = voicePlugin.messages({
 		replaceToken: "Replace token",
 		newToken: "New token",
 		voices: "Voices",
-		voicesCount: (engines: number, voices: number) => `${engines} engines, ${voices} voices`,
+		voicesCount: (engines: number, voices: number) =>
+			engines === 1 ? `${voices} voices` : `${engines} engines, ${voices} voices`,
 		unreachable: (why: string) => `The speech service doesn't answer: ${why}`,
 		notConfigured:
 			"Voice mode needs the speech service: run it on this Pi's machine or set its address and token (Global's Settings).",
@@ -106,7 +107,8 @@ export const messages = voicePlugin.messages({
 		replaceToken: "Token ersetzen",
 		newToken: "Neues Token",
 		voices: "Stimmen",
-		voicesCount: (engines: number, voices: number) => `${engines} Engines, ${voices} Stimmen`,
+		voicesCount: (engines: number, voices: number) =>
+			engines === 1 ? `${voices} Stimmen` : `${engines} Engines, ${voices} Stimmen`,
 		unreachable: (why: string) => `Der Sprachdienst antwortet nicht: ${why}`,
 		notConfigured:
 			"Der Sprachmodus braucht den Sprachdienst: Lass ihn auf der Maschine dieses Pi laufen oder setze Adresse und Token (Einstellungen von Global).",
