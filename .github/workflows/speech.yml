@@ -81,6 +81,13 @@ jobs:
             *darwin*) if otool -L "../bin/$FILE" | tail -n +2 | grep -v -E '^\s+(/usr/lib/|/System/)'; then exit 1; fi ;;
           esac
 
+      # Before it is tried: one that fails can be looked at.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-speech-${{ matrix.name }}
+          path: bin/
+          if-no-files-found: error
+          retention-days: 7
       - name: Cache the models
         uses: actions/cache@v4
         with:
@@ -89,6 +96,17 @@ jobs:
           enableCrossOsArchive: true
       - name: Download the models
         run: ../bin/"$FILE" download --data models
+      # The same words from the same starting noise on every system, to compare and to listen to.
+      - name: Say it into a file
+        run: |
+          ../bin/"$FILE" say --data models --out said.wav \
+            "The build failed because the lock file is out of date, so I will make it again and run the tests."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: said-${{ matrix.name }}
+          path: speech/said.wav
+          if-no-files-found: error
+          retention-days: 7
       - name: Say something and hear it
         run: ../bin/"$FILE" check --data models
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -104,12 +122,6 @@ jobs:
           for _ in $(seq 60); do curl -sf http://127.0.0.1:18012/health && break; sleep 0.5; done
           node tests/client.mjs http://127.0.0.1:18012
           kill $server
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pi-speech-${{ matrix.name }}
-          path: bin/
-          if-no-files-found: error
-          retention-days: 7
 
   package:
     name: Package
