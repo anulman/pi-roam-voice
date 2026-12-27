@@ -1,6 +1,6 @@
 // Voice mode on the page (page stand-ins): the composer's microphone shows only in a session's conversation, while the
 // speech service is set up and the reader may send to the agent; a tap without a microphone (jsdom has none) says why
-// on the button and in the line under the composer. The Speech service's Settings: on this machine or at an address. The Voice section of the person's settings lists the service's
+// on the button and in the line under the composer. The Speech service's Settings: on this machine or on another one. The Voice section of the person's settings lists the service's
 // voices, and a voice picked is saved as the person's preference.
 
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns, type StandIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
-import { type OwnProgress, VoiceMode, VoiceService, type Voices } from "../contract.ts";
+import { type OwnProgress, type ServiceFailure, VoiceMode, VoiceService, type Voices } from "../contract.ts";
 import { voicesOf } from "../speech.ts";
 import { SpeechSettings } from "../speech-settings.tsx";
 import { VoiceButton, VoiceStatus } from "../voice-button.tsx";
@@ -37,10 +37,11 @@ afterEach(async () => {
 });
 
 /** The speech service as the server would serve it: set up or not, its voices. */
-function service(configured: boolean): StandIn {
+function service(configured: boolean, failed: ServiceFailure | null = null): StandIn {
 	const on = standInValue(configured);
-	const voices = standInValue<JsonValue>(configured ? (VOICES as unknown as JsonValue) : null);
-	const failure = standInValue<JsonValue>(null);
+	const voices = standInValue<JsonValue>(configured && failed === null ? (VOICES as unknown as JsonValue) : null);
+	const failure = standInValue<JsonValue>(failed as unknown as JsonValue);
+	const version = standInValue<JsonValue>(failed === null ? "0.2.0" : null);
 	return {
 		serve: (host, calls) =>
 			host.serve(
@@ -49,6 +50,7 @@ function service(configured: boolean): StandIn {
 					configured: on.watch(self),
 					voices: voices.watch(self) as never,
 					failure: failure.watch(self) as never,
+					version: version.watch(self) as never,
 					refresh: (ctx) =>
 						calls.answer({ contract: VoiceService.name, params, method: "refresh", args: null }, ctx),
 					roomUrl: (args, ctx) =>
@@ -157,7 +159,7 @@ it("shows nothing for a reader who may only read the conversation", async () => 
 it("shows nothing while the speech service isn't set up", async () => {
 	const p = await open([service(false), worker(["read", "send", "stop"])]);
 	p.render(<VoiceSection />);
-	await p.screen.findByText(/needs the speech service/);
+	await p.screen.findByText(/needs its speech server/);
 	p.render(<Composer />);
 	await new Promise((resolve) => setTimeout(resolve, 50));
 	assert.equal(document.querySelector("[data-voice-button]"), null);
@@ -170,7 +172,7 @@ it("lists the service's voices in the Voice section and saves the one picked as 
 	await waitFor(() =>
 		assert.equal(document.querySelector("[data-voice-voice]")?.getAttribute("data-voice-voice"), "supertonic-F1"),
 	);
-	await p.user.click(await p.screen.findByText("Supertonic · F1"));
+	await p.user.click(await p.screen.findByText("F1"));
 	await p.user.click(await p.screen.findByText("M1"));
 	await waitFor(() => {
 		const saved = p.log.calls.find((call) => call.method === "set" && String(call.contract).includes("preferences"));
@@ -183,53 +185,88 @@ it("lists the service's voices in the Voice section and saves the one picked as 
 	});
 });
 
-/** The Speech service's Settings with `data` read, for its admin; what `setOwn` was asked. */
-async function speechSettings(own: boolean, progress: Partial<OwnProgress>) {
-	const asked: unknown[] = [];
+/** The Speech service's Settings for its admin, reading `data`, and what `setOwn` was asked. */
+async function speechSettings(
+	data: { own: boolean; asked?: boolean; url?: string; tokenSet?: boolean },
+	progress: Partial<OwnProgress> = {},
+	failure: ServiceFailure | null = null,
+) {
+	const calls: unknown[] = [];
 	const held = {
 		data: {
-			url: "https://voice.example.com",
-			tokenSet: true,
-			own,
+			url: "",
+			tokenSet: false,
+			asked: data.own,
+			...data,
 			ownProgress: { supported: true, phase: "off", done: 0, total: 0, problem: null, ...progress },
 		},
 		can: {
 			manage: {
 				setOwn: async (args: unknown) => {
-					asked.push(args);
+					calls.push(args);
 					return null;
 				},
 			},
 		},
 	};
-	const p = await open([service(true)]);
+	const p = await open([service(true, failure)]);
 	const props = { held, readOnly: false } as unknown as Parameters<typeof SpeechSettings>[0];
 	p.render(<SpeechSettings {...props} />);
-	return { p, asked };
+	return { p, calls };
 }
 
-it("says how far this machine's speech server is, without the address it doesn't need", async () => {
-	const { p } = await speechSettings(true, { phase: "downloading", done: 270e6, total: 1070e6 });
-	await p.screen.findByText("Downloading: 25 % of 1.1 GB");
+it("offers to set this machine up first: what it downloads and the voices' licence, then the button", async () => {
+	const { p, calls } = await speechSettings({ own: true, asked: false });
+	await p.screen.findByText("On this machine");
+	await p.screen.findByText("Not set up");
+	const licence = await p.screen.findByRole("link", { name: "Its licence (OpenRAIL-M)" });
+	assert.match(licence.getAttribute("href") ?? "", /3cadd1ee6394adea1bd021217a0e650ede09a323\/LICENSE$/);
 	assert.equal(document.querySelector("[data-speech-address]"), null);
+	assert.deepEqual(calls, []);
+	await p.user.click(await p.screen.findByRole("button", { name: "Download 1.1 GB and start" }));
+	await waitFor(() => assert.deepEqual(calls, [{ own: true }]));
+});
+
+it("says how far this machine's speech server is, then what runs", async () => {
+	const { p } = await speechSettings({ own: true }, { phase: "downloading", done: 270e6, total: 1070e6 });
+	await p.screen.findByText("Downloading: 25 % of 1.1 GB");
+	assert.equal(document.querySelector("[data-speech-set-up]"), null);
+	await page?.close(context);
+	const running = await speechSettings({ own: true }, { phase: "ready" });
+	await running.p.screen.findByText("pi-speech 0.2.0, 2 voices");
 });
 
 it("says why it failed", async () => {
-	const { p } = await speechSettings(true, { phase: "failed", problem: "no space left" });
+	const { p } = await speechSettings({ own: true }, { phase: "failed", problem: "no space left" });
 	await p.screen.findByText("Failed; trying again");
 	await p.screen.findByText("no space left");
 });
 
-it("shows an address and its token elsewhere, and offers this machine only where the plugin has a server for it", async () => {
-	const { p } = await speechSettings(false, {});
-	await p.screen.findByText("At an address");
-	// Before anybody chooses this machine: what the voices' licence asks of them.
-	const licence = await p.screen.findByRole("link", { name: "Its licence (OpenRAIL-M)" });
-	assert.match(licence.getAttribute("href") ?? "", /3cadd1ee6394adea1bd021217a0e650ede09a323\/LICENSE$/);
-	assert.ok(document.querySelector("[data-speech-address]"));
-	assert.equal(document.querySelector("[data-speech-own]"), null);
+it("asks for another machine's address and token only there, and says how to run it", async () => {
+	const { p } = await speechSettings({ own: false });
+	await p.screen.findByText("On another machine");
+	const how = await p.screen.findByRole("link", { name: "How to run it there" });
+	assert.match(how.getAttribute("href") ?? "", /speech\/README\.md#on-another-machine$/);
+	assert.ok(document.querySelector("[data-speech-address]") && document.querySelector("[data-speech-new-token]"));
+	assert.equal(document.querySelector("[data-speech-server]"), null, "nothing to say of no address");
 	await page?.close(context);
-	await speechSettings(false, { supported: false });
+	// Where the plugin has no server for this machine, there is nothing to choose.
+	await speechSettings({ own: false }, { supported: false });
 	await waitFor(() => assert.ok(document.querySelector("[data-speech-address]")));
 	assert.equal(document.querySelector("[data-speech-where]"), null);
+});
+
+it("says plainly when what answers there is not this server, or too old", async () => {
+	const there = { own: false, url: "https://voice.example.com", tokenSet: true };
+	const { p } = await speechSettings(there, {}, { kind: "other", detail: "" });
+	await p.screen.findByText("Can't be used");
+	await p.screen.findByText(/^This is not pi-speech/);
+	await page?.close(context);
+	const old = await speechSettings(there, {}, { kind: "old", detail: "0.1.9" });
+	await old.p.screen.findByText(/too old \(0\.1\.9\)/);
+	await page?.close(context);
+	// Everyone reads it in their own settings too.
+	const section = await open([service(false, { kind: "other", detail: "" })]);
+	section.render(<VoiceSection />);
+	await section.screen.findByText(/^This is not pi-speech/);
 });

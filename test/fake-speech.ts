@@ -1,4 +1,4 @@
-// A stand-in of the speech service (sts-server) for the end-to-end test: `GET /voices`, `POST /speak` (a WAV of a few
+// A stand-in of pi-speech for the end-to-end test: `GET /health` (without the token), `GET /models`, `GET /voices`, `POST /speak` (a WAV of a few
 // samples) and `WS /room`, each refusing a request without the expected bearer token. The room records what each
 // connection was told (its headers and its text commands, and how many audio bytes it got), greets it with `welcome`,
 // answers `speak` with `tts_start`, one audio frame and `tts_done`, and a microphone frame with `final`.
@@ -33,16 +33,13 @@ export const FAKE_VOICES = {
 			],
 			defaultLanguage: "en",
 		},
-		{
-			id: "pocket",
-			name: "Pocket TTS",
-			streaming: true,
-			sampleRate: 24000,
-			voices: [{ id: "pocket-alba", name: "Alba" }],
-		},
 	],
 	default: { engine: "supertonic", voice: "supertonic-F1", language: "en" },
 };
+
+/** What a pi-speech says of itself, and of its models once they are there. */
+export const OURS = { ok: true, server: "pi-speech", version: "0.2.0", api: 1 };
+export const READY = { state: "ready", done: 10, total: 10, error: null };
 
 /** A tiny WAV: a header and four samples. */
 export const FAKE_WAV = (() => {
@@ -68,6 +65,9 @@ export type FakeSpeech = {
 	readonly rooms: RoomConnection[];
 	/** The bodies `/speak` got. */
 	readonly spoken: unknown[];
+	/** What `/health` and `/models` answer: changed by a test. */
+	health: unknown;
+	models: unknown;
 	close(): Promise<void>;
 };
 
@@ -76,13 +76,24 @@ export async function fakeSpeech(token: string): Promise<FakeSpeech> {
 	const rooms: RoomConnection[] = [];
 	const spoken: unknown[] = [];
 	const authorized = (request: IncomingMessage) => request.headers.authorization === `Bearer ${token}`;
+	const told = { health: OURS as unknown, models: READY as unknown };
 	const server = createServer(async (request, response) => {
+		const json = (value: unknown) =>
+			response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+		if (request.url === "/health") {
+			json(told.health);
+			return;
+		}
 		if (!authorized(request)) {
 			response.writeHead(401).end();
 			return;
 		}
 		if (request.method === "GET" && request.url === "/voices") {
-			response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(FAKE_VOICES));
+			json(FAKE_VOICES);
+			return;
+		}
+		if (request.method === "GET" && request.url === "/models") {
+			json(told.models);
 			return;
 		}
 		if (request.method === "POST" && request.url === "/speak") {
@@ -163,7 +174,7 @@ export async function fakeSpeech(token: string): Promise<FakeSpeech> {
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	const { port } = server.address() as AddressInfo;
-	return {
+	return Object.assign(told, {
 		url: `http://127.0.0.1:${port}`,
 		rooms,
 		spoken,
@@ -174,5 +185,5 @@ export async function fakeSpeech(token: string): Promise<FakeSpeech> {
 			server.close();
 			await once(server, "close").catch(() => {});
 		},
-	};
+	});
 }

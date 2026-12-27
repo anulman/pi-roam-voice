@@ -1,5 +1,5 @@
 //! The segmenter with the real detector and voices: `PI_SPEECH_MODELS=<folder> cargo test --release -- --ignored`
-//! (`pi-speech download` fills the folder). Ported from the Python service's test_segmenter.py.
+//! (`pi-speech download` fills the folder).
 
 use super::segmenter::*;
 use rand::{rngs::StdRng, SeedableRng};
@@ -70,7 +70,7 @@ fn locate(audio: &[f32], part: &[f32]) -> usize {
     audio.windows(part.len()).position(|window| window == part).expect("a contiguous slice of the input")
 }
 
-/// Sound with what the Python service made of it (`tests/fixtures/vad.py`): computed here, and any recordings beside it
+/// Sound with what the reference made of it (`tests/fixtures/vad.py`): computed here, and any recordings beside it
 /// (`more-*`, kept out of git).
 pub fn recordings() -> Vec<(Vec<f32>, serde_json::Value)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -92,10 +92,10 @@ fn write_voicelike() {
     std::fs::write(file, crate::voicelike::scene().iter().flat_map(|sample| sample.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
 }
 
-/// From the same probabilities the same utterances as the Python service (its detector was Silero 4), from the same frame
+/// From the same probabilities the same utterances as sherpa-onnx's detector cuts (Silero 4's then), from the same frame
 /// on, to the sample; and each known at its pause.
 #[test]
-fn cuts_as_the_python_service() {
+fn cuts_as_the_reference() {
     let (mut utterances, mut known) = (0, 0);
     for (audio, expected) in recordings() {
         for case in expected["cases"].as_array().unwrap() {

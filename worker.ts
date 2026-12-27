@@ -100,29 +100,31 @@ const SPEECH_FROM = `\`speech\` from ${agentTool(Workspace.name, "things")}({ ki
 /** The tools' namespace: the speech service kind's agent form, with its one line in every request. */
 export const SPEECH = {
 	name: agentKind(SpeechKind.name),
-	description: "The speech service voice mode uses: its address, and its token set from a shell.",
+	description: "Voice mode's speech server: where it runs, and its token set from a shell.",
 };
 
 /** badlogic__voice__speech__read: where it runs, the address and whether a token is set. */
 function readTool() {
 	return defineTool({
 		name: agentTool(SpeechKind.name, "read"),
-		description: `Reads the speech service voice mode uses (${SPEECH_FROM}): whether it runs on the Pi's machine (\`own\`; \`progress\`: what it is doing), else its address and whether its token is set. Answers \`{ own, progress, url, tokenSet }\`.`,
+		description: `Reads where voice mode's speech server, pi-speech, runs (${SPEECH_FROM}): on the Pi's machine (\`own\`; \`asked\`: somebody set it up, only then it runs; \`progress\`: what it is doing), or on another one: its address and whether its token is set. Answers \`{ own, asked, progress, url, tokenSet }\`.`,
 		parameters: obj({ speech: SpeechId }),
-		structuredOutputSchema: obj({ own: bool(), progress: OwnProgress, url: str(), tokenSet: bool() }),
+		structuredOutputSchema: obj({ own: bool(), asked: bool(), progress: OwnProgress, url: str(), tokenSet: bool() }),
 		execute: async ({ speech }, _api, context) =>
 			answered(
 				await chord(async (ctx) => {
 					const ref = await getThingWith(SpeechKind, speech, "read", ctx);
 					const watched = [
 						await ref.own.watch(ctx),
+						await ref.asked.watch(ctx),
 						await ref.ownProgress.watch(ctx),
 						await ref.url.watch(ctx),
 						await ref.tokenSet.watch(ctx),
 					] as const;
-					const [own, progress, url, tokenSet] = watched;
+					const [own, asked, progress, url, tokenSet] = watched;
 					const answer = {
 						own: own.value,
+						asked: asked.value,
 						progress: progress.value,
 						url: url.value,
 						tokenSet: tokenSet.value,
@@ -138,7 +140,7 @@ function readTool() {
 function configureTool() {
 	return defineTool({
 		name: agentTool(SpeechKind.name, "configure"),
-		description: `Sets the speech service (${SPEECH_FROM}): \`own\` whether it runs on the Pi's own machine (needs no address or token; downloads about 1 GB once), \`url\` its address elsewhere, as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
+		description: `Sets where voice mode's speech server runs (${SPEECH_FROM}): \`own: true\` on the Pi's own machine (it starts, and downloads its models once, 1.1 GB: ask the person first), \`own: false\` on another one, where someone runs pi-speech, with \`url\` its address, as https://voice.example.com. Needs Manage (Admin of Global). Answers \`{}\`.`,
 		parameters: obj({ speech: SpeechId, own: opt(bool()), url: opt(SpeechUrl) }),
 		structuredOutputSchema: obj({}),
 		execute: async ({ speech, own, url }, _api, context) =>

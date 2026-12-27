@@ -1,7 +1,6 @@
 // The Voice section of the person's own settings (`?modal=pi.chrome.me/voice`): how voice mode sounds and listens to
-// them, in every conversation and on every browser (preferences): the voice (the speech service's engines and their
-// voices, a sheet; a tap picks one and plays it), the language it speaks where the engine has several, the speed, and
-// the pause before what they said is sent. A pick is saved at once; the speed and the language play the voice again.
+// them, in every conversation and on every browser (preferences): the voice (a sheet; a
+// tap picks one and plays it), the language it speaks, the speed, and the pause before what they said is sent. A pick is saved at once; the speed and the language play the voice again.
 
 import { Stack, Text } from "@earendil-works/elanor-react";
 import {
@@ -9,7 +8,6 @@ import {
 	ChoiceRow,
 	ErrorLine,
 	PickRow,
-	RowHeading,
 	RowList,
 	SheetFrame,
 	useAction,
@@ -19,10 +17,11 @@ import {
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { engineLabel, languagesOf, PAUSES, resolved, resolveVoice, SPEEDS } from "./choice.ts";
-import { PausePreference, type VoiceChoice, VoicePreference, VoiceService, type Voices } from "./contract.ts";
+import { languagesOf, PAUSES, resolved, SPEEDS } from "./choice.ts";
+import { ENGINE, PausePreference, type VoiceChoice, VoicePreference, VoiceService, type Voices } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { playSample, stopSample } from "./page-fetch.ts";
+import { useFailureText } from "./speech-failure.tsx";
 
 /** What the section reads of the speech service. */
 const SERVICE_READ = ["configured", "voices", "failure"] as const;
@@ -36,15 +35,17 @@ const VOICES = "badlogic.voice.voices";
 /** The Voice section: the speech service's state, then the person's choices. */
 export function VoiceSection() {
 	const { t } = useMessages(messages);
+	const failureText = useFailureText();
 	const service = useHeld(VoiceService, NO_PARAMS, SERVICE_READ);
 	if (service.kind === "loading") return null;
 	if (service.kind !== "ready") return <ErrorLine text={service.kind === "failed" ? service.error : service.why} />;
 	const { configured, voices, failure } = service.held.data;
+	const why = failureText(failure);
 	return (
 		<Stack data-voice-section="" gap="medium">
 			<Text>{t("sectionHint")}</Text>
-			{!configured ? <Text data-voice-unconfigured="">{t("notConfigured")}</Text> : null}
-			{failure === null ? null : <ErrorLine text={t("unreachable", failure)} />}
+			{!configured && failure === null ? <Text data-voice-unconfigured="">{t("notConfigured")}</Text> : null}
+			{why === undefined ? null : <ErrorLine text={why} />}
 			<Choices voices={voices} />
 			<Text>{t("howTo")}</Text>
 		</Stack>
@@ -58,9 +59,9 @@ function Choices({ voices }: { readonly voices: Voices | null }) {
 	const [choice, setChoice] = usePreference(VoicePreference);
 	const [pause, setPause] = usePreference(PausePreference);
 	const action = useAction();
-	const { engine, voice, language, speed } = resolveVoice(voices, choice);
-	const languages = languagesOf(engine);
-	const voiceName = engine?.voices.find((option) => option.id === voice)?.name;
+	const { voice, language, speed } = resolved(voices, choice);
+	const languages = languagesOf(voices);
+	const voiceName = voices?.voices.find((option) => option.id === voice)?.name;
 	/** Saves `next` (the service's default: null) and plays it when asked. */
 	const save = (next: VoiceChoice | null, play: boolean) => {
 		void action.overlap((ctx) => setChoice(next, ctx));
@@ -68,14 +69,7 @@ function Choices({ voices }: { readonly voices: Voices | null }) {
 	};
 	/** The current choice with `change`, as stored. */
 	const changed = (change: Partial<VoiceChoice>): VoiceChoice => {
-		const now = resolved(voices, choice);
-		const merged = { ...now, ...change };
-		return {
-			engine: merged.engine,
-			voice: merged.voice,
-			speed: merged.speed,
-			...(merged.language === undefined ? {} : { language: merged.language }),
-		};
+		return { engine: ENGINE, ...resolved(voices, choice), ...change };
 	};
 	return (
 		<>
@@ -84,15 +78,9 @@ function Choices({ voices }: { readonly voices: Voices | null }) {
 					data={{ "data-voice-voice": voice }}
 					label={t("voice")}
 					onChoose={voices === null ? undefined : () => sheet.open(VOICES)}
-					value={
-						engine === undefined || voiceName === undefined
-							? choice === null
-								? t("serviceDefault")
-								: choice.voice
-							: `${engineLabel(engine)} · ${voiceName}`
-					}
+					value={voiceName ?? (choice === null ? t("serviceDefault") : choice.voice)}
 				/>
-				{languages.length > 1 && language !== undefined ? (
+				{languages.length > 0 && language !== undefined ? (
 					<PickRow
 						data={{ "data-voice-language": language }}
 						label={t("language")}
@@ -143,27 +131,22 @@ function Choices({ voices }: { readonly voices: Voices | null }) {
 							onChoose={() => save(null, true)}
 						/>
 					</RowList>
-					{voices.engines.map((option) => (
-						<div key={option.id}>
-							<RowHeading>{option.name}</RowHeading>
-							<RowList>
-								{option.voices.map((each) => {
-									const chosen = choice !== null && option.id === engine?.id && each.id === voice;
-									return (
-										<ChoiceRow
-											current={chosen}
-											data={{ "data-voice-row": each.id }}
-											end={chosen ? <CheckIcon /> : null}
-											Icon={undefined}
-											key={each.id}
-											name={each.name}
-											onChoose={() => save(changed({ engine: option.id, voice: each.id }), true)}
-										/>
-									);
-								})}
-							</RowList>
-						</div>
-					))}
+					<RowList>
+						{voices.voices.map((each) => {
+							const chosen = choice !== null && each.id === voice;
+							return (
+								<ChoiceRow
+									current={chosen}
+									data={{ "data-voice-row": each.id }}
+									end={chosen ? <CheckIcon /> : null}
+									Icon={undefined}
+									key={each.id}
+									name={each.name}
+									onChoose={() => save(changed({ voice: each.id }), true)}
+								/>
+							);
+						})}
+					</RowList>
 				</SheetFrame>
 			) : null}
 		</>

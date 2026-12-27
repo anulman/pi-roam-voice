@@ -1,11 +1,13 @@
-// The Speech service's Settings part (its thing in Global, Settings → What is here): where it runs (on this machine, how
-// far its download is and why it failed; or at an address), and for an address the address, whether the token is set
-// with a field for a new one (masked, saved on Enter or leaving it, cleared once stored: the token goes to the
-// server once and is kept in Secrets), and whether the service answers, with its engines and voices. Admins of Global
-// change it (Manage); everyone else reads the address and whether it is set.
+// The Speech service's Settings part (its thing in Global, Settings → What is here): where pi-speech runs. On this
+// machine: a button that starts it the first time, saying what it downloads, then how far that is, whether it runs or
+// why it failed. On another machine: how to run it there, its address, whether its token is set with a field for a new
+// one (masked, saved on Enter or leaving it, cleared once stored: the token goes to the server once and is kept in
+// Secrets), and whether it answers, is pi-speech and new enough. Admins of Global change it (Manage); everyone else
+// reads it.
 
 import { Link } from "@earendil-works/elanor-react";
 import {
+	ActionRow,
 	ErrorLine,
 	PickRow,
 	RowList,
@@ -19,6 +21,7 @@ import {
 import { AutosaveRow } from "./autosave-row.tsx";
 import { type OwnProgress, type SpeechKind, VoiceService } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { useFailureText } from "./speech-failure.tsx";
 
 /** An address the service is reached at. */
 const ADDRESS = /^https?:\/\/[^\s/]+(\/\S*)?$/;
@@ -27,12 +30,15 @@ const ADDRESS = /^https?:\/\/[^\s/]+(\/\S*)?$/;
 const normalizeAddress = (text: string) => text.trim().replace(/\/+$/, "");
 
 /** What the Settings part reads (Read gives it all). */
-export const SETTINGS_READ = ["url", "tokenSet", "own", "ownProgress"] as const;
+export const SETTINGS_READ = ["url", "tokenSet", "own", "asked", "ownProgress"] as const;
 
-/** What the part reads of the service: its voices and why it doesn't answer. */
-const SERVICE_READ = ["voices", "failure"] as const;
+/** What the part reads of the service: its voices and version, or why it can't be used. */
+const SERVICE_READ = ["voices", "failure", "version"] as const;
 
-/** The voices' licence, of the very files the server here downloads. */
+/** How to run pi-speech on another machine. */
+const ELSEWHERE = "https://github.com/badlogic/pi-roam-voice/blob/main/speech/README.md#on-another-machine";
+
+/** The voices' licence, of the very files the server downloads. */
 const VOICES_LICENCE =
 	"https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE";
 
@@ -42,68 +48,85 @@ const RECOGNIZER = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
 /** The service's one object. */
 const NO_PARAMS = {};
 
-/** The Settings part: the address and a new token, each saving itself; whether a token is set; the voices. */
-export function SpeechSettings({ held, readOnly }: ThingSettingsProps<typeof SpeechKind, typeof SETTINGS_READ>) {
+type Props = Pick<ThingSettingsProps<typeof SpeechKind, typeof SETTINGS_READ>, "held" | "readOnly">;
+
+/** The Settings part: where it runs, and what that place needs. */
+export function SpeechSettings({ held, readOnly }: Props) {
 	const { t } = useMessages(messages);
 	const manage = readOnly ? undefined : held.can.manage;
 	const { own, ownProgress } = held.data;
-	const ownState = useOwnState(ownProgress);
 	const action = useAction(manage);
-	const service = useHeld(VoiceService, NO_PARAMS, SERVICE_READ);
-	const data = service.kind === "ready" ? service.held.data : undefined;
-	const voices = data?.voices;
-	const count =
-		voices === undefined || voices === null
-			? undefined
-			: t(
-					"voicesCount",
-					voices.engines.length,
-					voices.engines.reduce((sum, engine) => sum + engine.voices.length, 0),
-				);
 	return (
-		<RowList data={{ "data-speech-settings": "" }}>
-			{ownProgress.supported || own ? (
-				<PickRow
-					data={{ "data-speech-where": own ? "here" : "address" }}
-					description={t("whereHint")}
-					label={t("where")}
-					onPick={manage && ((next) => void action.overlap((ctx) => manage.setOwn({ own: next === "here" }, ctx)))}
-					options={[
-						{ value: "here", label: t("whereHere") },
-						{ value: "address", label: t("whereAddress") },
-					]}
-					value={own ? "here" : "address"}
-				/>
-			) : null}
-			<ErrorLine text={action.error} />
-			{own ? (
+		<>
+			<RowList data={{ "data-speech-settings": "" }}>
+				{ownProgress.supported || own ? (
+					<PickRow
+						data={{ "data-speech-where": own ? "here" : "elsewhere" }}
+						label={t("where")}
+						onPick={
+							manage && ((next) => void action.overlap((ctx) => manage.setOwn({ own: next === "here" }, ctx)))
+						}
+						options={[
+							{ value: "here", label: t("whereHere") },
+							{ value: "elsewhere", label: t("whereElsewhere") },
+						]}
+						value={own ? "here" : "elsewhere"}
+					/>
+				) : null}
+				{own ? <Here held={held} readOnly={readOnly} /> : <Elsewhere held={held} readOnly={readOnly} />}
+				<ErrorLine text={action.error} />
+			</RowList>
+			<RowNote data={{ "data-speech-licences": "" }}>
+				{t("licenceTerms")}{" "}
+				<Link href={VOICES_LICENCE} rel="noopener noreferrer" target="_blank">
+					{t("licenceVoices")}
+				</Link>
+				{" · "}
+				<Link href={RECOGNIZER} rel="noopener noreferrer" target="_blank">
+					{t("licenceRecognizer")}
+				</Link>
+			</RowNote>
+		</>
+	);
+}
+
+/** On this machine: the button that starts it the first time, then what it is doing. */
+function Here({ held, readOnly }: Props) {
+	const { t } = useMessages(messages);
+	const manage = readOnly ? undefined : held.can.manage;
+	const { asked, ownProgress } = held.data;
+	const action = useAction(manage);
+	const state = useOwnState(ownProgress);
+	if (asked)
+		return (
+			<>
 				<ValueRow
 					data={{ "data-speech-own": ownProgress.phase }}
 					description={ownProgress.problem ?? undefined}
 					label={t("ownState")}
-					value={ownState}
+					value={state}
 				/>
-			) : (
-				<Address held={held} readOnly={readOnly} />
-			)}
+				{ownProgress.phase === "ready" ? <ServerRow /> : null}
+			</>
+		);
+	return (
+		<>
 			<ValueRow
-				data={{ "data-speech-voices": count ?? "" }}
-				label={t("voices")}
-				value={count ?? (data?.failure ? t("unreachable", data.failure) : "…")}
+				data={{ "data-speech-own": "unasked" }}
+				description={t("setUpHint")}
+				label={t("ownState")}
+				value={t("ownUnasked")}
 			/>
-			{ownProgress.supported || own ? (
-				<RowNote data={{ "data-speech-licences": "" }}>
-					{t("licenceTerms")}{" "}
-					<Link href={VOICES_LICENCE} rel="noopener noreferrer" target="_blank">
-						{t("licenceVoices")}
-					</Link>
-					{" · "}
-					<Link href={RECOGNIZER} rel="noopener noreferrer" target="_blank">
-						{t("licenceRecognizer")}
-					</Link>
-				</RowNote>
-			) : null}
-		</RowList>
+			{manage === undefined ? null : (
+				<ActionRow
+					data={{ "data-speech-set-up": "" }}
+					disabled={action.pending}
+					label={t("setUp")}
+					onChoose={() => void action.overlap((ctx) => manage.setOwn({ own: true }, ctx))}
+				/>
+			)}
+			<ErrorLine text={action.error} />
+		</>
 	);
 }
 
@@ -112,9 +135,8 @@ function useOwnState(progress: OwnProgress): string {
 	const { t } = useMessages(messages);
 	switch (progress.phase) {
 		case "downloading": {
-			const gigabytes = (bytes: number) => (bytes / 1e9).toFixed(1);
 			const percent = progress.total === 0 ? 0 : Math.floor((progress.done / progress.total) * 100);
-			return t("ownDownloading", percent, gigabytes(progress.total));
+			return t("ownDownloading", percent, (progress.total / 1e9).toFixed(1));
 		}
 		case "ready":
 			return t("ownReady");
@@ -125,23 +147,26 @@ function useOwnState(progress: OwnProgress): string {
 	}
 }
 
-/** An address of a speech service elsewhere, and its token. */
-function Address({
-	held,
-	readOnly,
-}: Pick<ThingSettingsProps<typeof SpeechKind, typeof SETTINGS_READ>, "held" | "readOnly">) {
+/** On another machine: how to run it there, its address and token, and what answers. */
+function Elsewhere({ held, readOnly }: Props) {
 	const { t } = useMessages(messages);
 	const manage = readOnly ? undefined : held.can.manage;
 	const { url, tokenSet } = held.data;
 	return (
 		<>
+			<RowNote data={{ "data-speech-elsewhere": "" }}>
+				{t("elsewhereHint")}{" "}
+				<Link href={ELSEWHERE} rel="noopener noreferrer" target="_blank">
+					{t("elsewhereHow")}
+				</Link>
+			</RowNote>
 			<AutosaveRow
 				check={(text) => (ADDRESS.test(text) ? undefined : t("addressInvalid"))}
 				data={{ "data-speech-address": "" }}
-				description={t("addressHint")}
 				label={t("address")}
 				normalize={normalizeAddress}
 				of={manage}
+				placeholder={t("addressExample")}
 				save={manage && ((next, ctx) => manage.setUrl({ url: next }, ctx))}
 				value={url}
 			/>
@@ -161,6 +186,32 @@ function Address({
 					value=""
 				/>
 			)}
+			{url === "" || !tokenSet ? null : <ServerRow />}
 		</>
+	);
+}
+
+/** The server as it answers: its version and voices, or why it can't be used. */
+function ServerRow() {
+	const { t } = useMessages(messages);
+	const failureText = useFailureText();
+	const service = useHeld(VoiceService, NO_PARAMS, SERVICE_READ);
+	const data = service.kind === "ready" ? service.held.data : undefined;
+	const failure = data?.failure;
+	const version = data?.version ?? "";
+	const count = data?.voices?.voices.length;
+	return (
+		<ValueRow
+			data={{ "data-speech-server": failure?.kind ?? (count === undefined ? "" : String(count)) }}
+			description={failureText(failure)}
+			label={t("server")}
+			value={
+				failure
+					? t(failure.kind === "models" ? "serverWaits" : "serverUnusable")
+					: count === undefined
+						? "…"
+						: t("serverAnswers", version, count)
+			}
+		/>
 	);
 }

@@ -5,8 +5,8 @@
 // page's text commands filtered and its audio passed, both ways; refused for a reader who may not send to the session's
 // agent; a voice's sample and the voice log for a signed-in person, refused without a sign-in.
 //
-// With `BADLOGIC_VOICE_REAL=<.env file holding VOICE_TOKEN>` it also runs the round trip against the real service
-// (https://voice.mariozechner.at, or `BADLOGIC_VOICE_REAL_URL`): the voices, a sample, a sentence spoken in the room (its audio comes back), and that
+// With `BADLOGIC_VOICE_REAL_URL=<address>` and `BADLOGIC_VOICE_REAL=<file holding VOICE_TOKEN=...>` it also runs the round
+// trip against a real pi-speech there: the voices, a sample, a sentence spoken in the room (its audio comes back), and that
 // audio sent back as the microphone (its transcript comes back). The token is read from the file and dropped, never
 // printed.
 // roam-test: heavy (a test server with workers)
@@ -42,7 +42,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechKind, VoiceService } from "../contract.ts";
 import { VoiceStore } from "../store.ts";
-import { FAKE_WAV, type FakeSpeech, fakeSpeech } from "./fake-speech.ts";
+import { FAKE_WAV, type FakeSpeech, fakeSpeech, OURS, READY } from "./fake-speech.ts";
 import { pluginCopy, withFakeServer } from "./plugin-copy.ts";
 
 const TOKEN = "fake-token-123";
@@ -173,6 +173,18 @@ after(async () => {
 	if (copy !== undefined) await rm(copy, { recursive: true, force: true });
 });
 
+describe("a fresh install", () => {
+	it("is for this machine, and runs and downloads nothing until somebody sets it up", async () => {
+		await as(anna, async (ctx) => {
+			const ref = await ctx.get(SpeechKind.contract, { workspace: pi, thing: speech as never });
+			await until(ref.own!, (own) => own, within("this machine", ctx));
+			assert.deepEqual([ref.asked!.value, ref.ownProgress!.value.phase, ref.url!.value], [false, "off", ""]);
+			const service = await ctx.get(VoiceService, {});
+			assert.deepEqual([service.configured.value, service.failure.value], [false, null], "no microphone yet");
+		});
+	});
+});
+
 describe("the speech service", () => {
 	it("is seeded in Global, set by its admin, its token dropped once and kept in Secrets only", async () => {
 		await setUp(fake.url, TOKEN);
@@ -180,6 +192,8 @@ describe("the speech service", () => {
 			const ref = await ctx.get(SpeechKind.contract, { workspace: pi, thing: speech as never });
 			await until(ref.tokenSet!, (set) => set, within("the token set", ctx));
 			await until(ref.url!, (url) => url === fake.url, within("the address", ctx));
+			// An address set before there was a choice stays in use.
+			await until(ref.own!, (own) => !own, within("the other machine", ctx));
 		});
 		const row = await t.host.root(
 			async (ctx) => (await (await ctx.get(VoiceStore, {})).speeches.one.page({ speech }, 1, ctx)).items[0],
@@ -195,19 +209,69 @@ describe("the speech service", () => {
 		});
 	});
 
-	it("lists its engines and voices for people", async () => {
+	it("lists its voices for people, with its version", async () => {
 		await as(leo, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
 			await until(service.configured, (on) => on, within("configured", ctx));
 			const voices = await until(service.voices, (value) => value !== null, within("the voices", ctx));
-			assert.deepEqual(
-				voices?.engines.map((engine) => [engine.id, engine.voices.length, engine.languages.length]),
-				[
-					["supertonic", 2, 2],
-					["pocket", 1, 0],
-				],
-			);
+			assert.deepEqual([voices?.voices.length, voices?.languages.length, service.version.value], [2, 2, "0.2.0"]);
 		});
+	});
+
+	it("is used only when it is pi-speech, new enough, with the token and its models", async () => {
+		const failure = (kind: string, detail: string, configured: boolean) =>
+			as(anna, async (ctx) => {
+				const service = await ctx.get(VoiceService, {});
+				await service.refresh(ctx);
+				assert.deepEqual(service.failure.value, { kind, detail });
+				assert.deepEqual([service.configured.value, service.voices.value], [configured, null], kind);
+			});
+		/** What a voice room of Anna's is closed with. */
+		const closed = async () => {
+			const { url } = await as(anna, async (ctx) =>
+				(await ctx.get(VoiceService, {})).roomUrl({ session, conversation: CONVERSATION }, ctx),
+			);
+			const socket = new WebSocket(`ws://127.0.0.1:${t.port}${url}`);
+			return new Promise<number>((resolve) => socket.addEventListener("close", (event) => resolve(event.code)));
+		};
+		const rooms = fake.rooms.length;
+		// The service this plugin once had: it answers, and is no pi-speech.
+		fake.health = { ok: true };
+		await failure("other", "", false);
+		assert.equal(await closed(), 1013);
+		const sample = await fetch(http(`${SAMPLE_PATH}?voice=supertonic-F1&speed=1&language=en`), {
+			headers: { Authorization: `Bearer ${anna.token}` },
+		});
+		assert.equal(sample.status, 503);
+		fake.health = { ...OURS, version: "0.1.9", api: 0 };
+		await failure("old", "0.1.9", false);
+		assert.equal(await closed(), 1013);
+		assert.equal(fake.rooms.length, rooms, "nothing was sent there");
+		fake.health = { ...OURS, version: "3.0.0", api: 7 };
+		fake.models = { state: "downloading", done: 3, total: 4, error: null };
+		await failure("models", "75", false);
+		fake.models = READY;
+		// Looked at again by itself while somebody looks.
+		await as(anna, async (ctx) => {
+			const service = await ctx.get(VoiceService, {});
+			await until(service.voices, (voices) => voices !== null, within("its models are there", ctx));
+			assert.equal(service.version.value, "3.0.0", "a newer one is as good");
+		});
+		fake.health = OURS;
+		const set = (change: { url: string } | { token: string }) =>
+			as(anna, async (ctx) => {
+				const ref = await ctx.get(SpeechKind.contract, { workspace: pi, thing: speech as never });
+				await ("url" in change ? ref.setUrl!(change, ctx) : ref.setToken!(change, ctx));
+			});
+		await set({ token: "another" });
+		await failure("token", "", false);
+		await set({ token: TOKEN });
+		// Nobody listens there any more.
+		const gone = await fakeSpeech(TOKEN);
+		await gone.close();
+		await set({ url: gone.url });
+		await failure("unreachable", "ECONNREFUSED", true);
+		await set({ url: fake.url });
 	});
 });
 
@@ -215,7 +279,7 @@ describe("a person's voice room", () => {
 	it("bridges to the service's room as the person, the page's commands filtered, audio both ways", async () => {
 		const r = await room(anna);
 		await r.wait(() => r.texts.some((m) => m.type === "welcome"), "welcome");
-		r.socket.send(JSON.stringify({ type: "config", engine: "supertonic", voice: "supertonic-M1", speed: 1.1 }));
+		r.socket.send(JSON.stringify({ type: "config", voice: "supertonic-M1", speed: 1.1 }));
 		r.socket.send(JSON.stringify({ type: "bogus" }));
 		r.socket.send(JSON.stringify({ type: "speak", id: "a-0", text: "Hello." }));
 		await r.wait(() => r.texts.some((m) => m.type === "tts_done"), "the sentence said");
@@ -249,7 +313,7 @@ describe("a person's voice room", () => {
 
 describe("the routes", () => {
 	it("plays a voice's sample and takes the voice log for a signed-in person, nobody else", async () => {
-		const query = new URLSearchParams({ engine: "supertonic", voice: "supertonic-F1", speed: "1.1", language: "de" });
+		const query = new URLSearchParams({ voice: "supertonic-F1", speed: "1.1", language: "de" });
 		const auth = { Authorization: `Bearer ${anna.token}` };
 		const sample = await fetch(http(`${SAMPLE_PATH}?${query}`), { headers: auth });
 		assert.equal(sample.status, 200);
@@ -257,7 +321,6 @@ describe("the routes", () => {
 		assert.deepEqual(Buffer.from(await sample.arrayBuffer()), FAKE_WAV);
 		assert.deepEqual(fake.spoken.at(-1), {
 			text: SAMPLE_TEXT.de,
-			engine: "supertonic",
 			voice: "supertonic-F1",
 			speed: 1.1,
 			language: "de",
@@ -285,14 +348,11 @@ describe("the speech service run on this machine", () => {
 			await ref.setOwn!({ own: true }, ctx);
 			await until(ref.ownProgress!, (now) => now.phase === "ready", within("it runs", ctx));
 			assert.equal(await until(ref.own!, (own) => own, within("own", ctx)), true);
+			assert.equal(ref.asked!.value, true);
 		});
 		await as(leo, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
-			await until(
-				service.voices,
-				(voices) => voices?.engines.length === 1 && voices.default.voice === "supertonic-F1",
-				within("its voices", ctx),
-			);
+			await until(service.voices, (voices) => voices?.voices.length === 1, within("its voices", ctx));
 			assert.equal(service.configured.value, true);
 			const ref = await ctx.get(SpeechKind.contract, { workspace: place, thing: speech as never });
 			assert.equal(ref.setOwn, undefined, "a Viewer changes nothing");
@@ -303,7 +363,7 @@ describe("the speech service run on this machine", () => {
 		});
 		await as(leo, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
-			await until(service.voices, (voices) => voices?.engines.length === 2, within("the address's voices", ctx));
+			await until(service.voices, (voices) => voices?.voices.length === 2, within("the address's voices", ctx));
 		});
 	});
 });
@@ -311,25 +371,22 @@ describe("the speech service run on this machine", () => {
 /** The real service's token file, when the real round trip is asked for. */
 const REAL = process.env.BADLOGIC_VOICE_REAL;
 
-describe("the real speech service", { skip: REAL === undefined ? "BADLOGIC_VOICE_REAL is not set" : false }, () => {
+const REAL_URL = process.env.BADLOGIC_VOICE_REAL_URL;
+const NO_REAL = REAL === undefined || REAL_URL === undefined;
+
+describe("a real pi-speech", { skip: NO_REAL ? "BADLOGIC_VOICE_REAL and _URL are not set" : false }, () => {
 	it("speaks a sentence in the room and hears it back as the microphone, through the bridge", async () => {
 		const env = readFileSync(REAL!, "utf8");
 		const token = /^VOICE_TOKEN=(.*)$/m.exec(env)?.[1]?.trim() ?? "";
 		assert.ok(token !== "", "VOICE_TOKEN in the file");
-		await setUp(process.env.BADLOGIC_VOICE_REAL_URL ?? "https://voice.mariozechner.at", token);
+		await setUp(REAL_URL!, token);
 		const voices = await as(anna, async (ctx) => {
 			const service = await ctx.get(VoiceService, {});
-			return until(
-				service.voices,
-				(value) => value?.engines.some((engine) => engine.voices.length > 0) ?? false,
-				within("the real voices", ctx),
-			);
+			return until(service.voices, (value) => value !== null, within("the real voices", ctx));
 		});
-		console.log(
-			`real voices: ${voices?.engines.map((engine) => `${engine.id} (${engine.voices.length})`).join(", ")}`,
-		);
+		console.log(`real voices: ${voices?.voices.length}`);
 		// A sample through the route: a WAV of the sentence.
-		const query = new URLSearchParams({ engine: "supertonic", voice: "supertonic-F1", speed: "1", language: "en" });
+		const query = new URLSearchParams({ voice: "supertonic-F1", speed: "1", language: "en" });
 		const sample = await fetch(http(`${SAMPLE_PATH}?${query}`), {
 			headers: { Authorization: `Bearer ${anna.token}` },
 		});
@@ -339,7 +396,7 @@ describe("the real speech service", { skip: REAL === undefined ? "BADLOGIC_VOICE
 		// The room: a sentence spoken comes back as audio.
 		const r = await room(anna);
 		await r.wait(() => r.texts.some((m) => m.type === "welcome"), "welcome", 20_000);
-		r.socket.send(JSON.stringify({ type: "config", engine: "supertonic", voice: "supertonic-F1", speed: 1 }));
+		r.socket.send(JSON.stringify({ type: "config", voice: "supertonic-F1", speed: 1 }));
 		r.socket.send(JSON.stringify({ type: "speak", id: "real-0", text: "Hello from Pi Roam's voice mode." }));
 		await r.wait(() => r.texts.some((m) => m.type === "tts_done" && m.id === "real-0"), "the sentence said", 60_000);
 		const audio = r.frames.filter((frame) => frame[0] === 1).reduce((sum, frame) => sum + frame.byteLength, 0);

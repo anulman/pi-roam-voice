@@ -2,22 +2,24 @@
 
 ### Added
 
-- The MIT licence.
-- `THIRD-PARTY-NOTICES.md`: the licences of the voices (Supertonic 3, OpenRAIL-M, whose use restrictions bind whoever
-  uses them), the recognizer (Parakeet, CC BY 4.0) and the libraries.
-- The speech service on this machine: the plugin brings its own speech server and the Pi runs it, for Linux, macOS and
-  Windows. Choose it in the Speech service's Settings (Where it runs); it downloads its models once (about 1.1 GB) and
-  needs no address, token or domain. An address works as before. On a fast PC it starts to speak in 40 to 150 ms.
-  Whoever tried it before downloads the recognizer again (740 MB); the old one is deleted.
+- The plugin's own speech server, `pi-speech`, for Linux, macOS and Windows. The Pi runs it on its machine: no address, no
+  token, no domain. After an install, one button in the Speech service's Settings downloads its models (1.1 GB) and starts
+  it. On a fast PC it starts to speak in 40 to 150 ms, and the text is there the moment you stop.
+- It can run on another machine instead: give its address and token. The Pi says when what answers there is no
+  `pi-speech`, too old, or not ready.
 - Agents that are Admin of Global can choose it (`badlogic__voice__speech__configure`'s `own`).
 - Speech service tools: the agents' tools over the speech service (`read`, `configure`, `drop`) come from a set, as Pi
   Roam's own do. A place switches single tools off, sets them differently or takes them out (Settings → Things → Agent
   tools).
+- The MIT licence, and `THIRD-PARTY-NOTICES.md`: the licences of the voices (Supertonic 3, OpenRAIL-M, whose use
+  restrictions bind whoever uses them), the recognizer (Parakeet, CC BY 4.0) and the libraries.
 
 ### Changed
 
+- **Only `pi-speech` works.** An address of another speech service (sts-server) no longer does: choose On this machine, or
+  run `pi-speech` there.
+- Its voices are Supertonic's. A saved Kokoro or Pocket voice falls back to the default voice.
 - Installed from the `release` branch, which carries the speech server for every system.
-- A saved Kokoro or Pocket voice falls back to the default voice where the speech service has only Supertonic.
 - Needs Pi Roam 1.13. The tools' names stay; in a closed place (Inherit things off) agents no longer have them until
   somebody lets the set in there.
 - An agent disables the Speech service at a place only as Admin. People notice nothing.

@@ -1,5 +1,5 @@
 // The speech service on the server: the Speech service kind (its address in the store, its token in Secrets), what
-// people see of it (`VoiceService`: its engines and voices, asked again when its address or token changes, and a
+// people see of it (`VoiceService`: its voices, or why it can't be used, asked again when its address or token changes, and a
 // voice room's single-use address), the token drop, and the helpers the bridge and the routes use (the service as
 // it is now, its token lent to one call and cleared after).
 
@@ -20,27 +20,32 @@ import {
 	type ThingId,
 	union,
 	until,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { callerKey, SessionAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
-import { ROOM_PATH, SpeechKind, TOKEN_PATH, VoiceService, Voices } from "./contract.ts";
+import { ROOM_PATH, ServiceFailure, SpeechKind, TOKEN_PATH, VoiceService, Voices } from "./contract.ts";
 import { OwnSpeech, ownAddress } from "./own-speech.ts";
 import { voicePlugin } from "./plugin.ts";
+import { askServer, isOurs, reasonOf } from "./server-check.ts";
 import { VoiceStore } from "./store.ts";
 
 /** How long a token drop's address takes a token. */
 const DROP_MS = 5 * 60_000;
 
-/** How long the service may take to answer `/voices`. */
-const VOICES_TIMEOUT_MS = 10_000;
+/** How long the service may take to answer. */
+const ANSWER_MS = 10_000;
+
+/** How soon a service still downloading its models is asked again. */
+const MODELS_MS = 5_000;
 
 /** An address as stored: no trailing slash. */
 export const normalizeUrl = (url: string): string => url.trim().replace(/\/+$/, "");
 
 /**
- * What the server knows of the speech service now (in memory, host lifetime): whether it has an address and a token,
- * its voices (null while it has none or doesn't answer), why not, and `refresh` asking it again.
+ * What the server knows of the speech service now (in memory, host lifetime): whether voice mode is offered, its voices
+ * (null while it can't be used), why not, its version, and `refresh` asking it again.
  */
 export const ServiceState = voicePlugin.local("service-state", {
 	version: 1,
@@ -48,7 +53,8 @@ export const ServiceState = voicePlugin.local("service-state", {
 	members: {
 		configured: bool(),
 		voices: union([Voices, nul()]),
-		failure: union([str(), nul()]),
+		failure: union([ServiceFailure, nul()]),
+		version: union([str(), nul()]),
 		refresh: method(),
 	},
 });
@@ -83,6 +89,12 @@ export async function currentSpeech(ctx: Ctx): Promise<SpeechAddress | undefined
 	return rows.find((row) => row.url !== "" && row.token !== "");
 }
 
+/** `currentSpeech`, but none where what answers is no pi-speech, or too old a one. */
+export async function usableSpeech(ctx: Ctx): Promise<SpeechAddress | undefined> {
+	const speech = await currentSpeech(ctx);
+	return speech === undefined || "ownToken" in speech || (await isOurs(speech.url)) ? speech : undefined;
+}
+
 /** Runs `use` with the speech service's token, cleared after. */
 export async function withToken<T>(speech: SpeechAddress, ctx: Ctx, use: (token: string) => Promise<T>): Promise<T> {
 	if ("ownToken" in speech) return use(speech.ownToken);
@@ -114,55 +126,52 @@ export async function storeToken(speech: string, token: string, ctx: Ctx): Promi
 	}
 }
 
-/** The service's voices (`GET /voices`); throws with why when it doesn't answer or answers something else. */
-export async function fetchVoices(speech: SpeechAddress, ctx: Ctx): Promise<Voices> {
-	const reply = await withToken(speech, ctx, (token) =>
-		fetch(`${speech.url}/voices`, {
-			headers: { Authorization: `Bearer ${token}` },
-			signal: AbortSignal.timeout(VOICES_TIMEOUT_MS),
-		}),
-	);
-	if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-	const voices = voicesOf(await reply.json());
-	if (voices === null) throw new Error("an unexpected answer to /voices");
-	return voices;
+/** What the service has, or why it can't be used, asked now. */
+async function askService(
+	speech: SpeechAddress,
+	ctx: Ctx,
+): Promise<{ voices: Voices | null; failure: ServiceFailure | null; version: string | null }> {
+	const { failure, version } = await askServer(speech.url);
+	if (failure !== null) return { voices: null, failure, version };
+	const fail = (kind: ServiceFailure["kind"], detail = "") => ({ voices: null, failure: { kind, detail }, version });
+	try {
+		return await withToken(speech, ctx, async (token) => {
+			const get = (path: string) =>
+				fetch(`${speech.url}${path}`, {
+					headers: { Authorization: `Bearer ${token}` },
+					signal: AbortSignal.timeout(ANSWER_MS),
+				});
+			const listed = await get("/voices");
+			if (listed.status === 401) return fail("token");
+			const voices = listed.ok ? voicesOf(await listed.json()) : null;
+			if (voices === null) return fail("unreachable", `HTTP ${listed.status}`);
+			const models = (await (await get("/models")).json()) as { state?: unknown; done?: unknown; total?: unknown };
+			if (models.state === "ready") return { voices, failure: null, version };
+			const percent = Math.floor((Number(models.done) / Number(models.total)) * 100);
+			return fail("models", models.state === "downloading" && Number.isFinite(percent) ? String(percent) : "");
+		});
+	} catch (error) {
+		return fail("unreachable", reasonOf(error));
+	}
 }
 
 /** `/voices`' answer as `Voices`, null when it has another shape. */
 export function voicesOf(answer: unknown): Voices | null {
+	type Named = { id?: unknown; name?: unknown }[];
 	const value = answer as {
-		engines?: {
-			id?: unknown;
-			name?: unknown;
-			streaming?: unknown;
-			voices?: { id?: unknown; name?: unknown }[];
-			languages?: { id?: unknown; name?: unknown }[];
-			defaultLanguage?: unknown;
-		}[];
-		default?: { engine?: unknown; voice?: unknown; language?: unknown };
+		engines?: { voices?: Named; languages?: Named }[];
+		default?: { voice?: unknown; language?: unknown };
 	} | null;
-	if (!Array.isArray(value?.engines) || typeof value.default?.engine !== "string") return null;
-	const text = (x: unknown) => (typeof x === "string" ? x : "");
+	const [engine] = Array.isArray(value?.engines) ? value.engines : [];
+	const { voice, language } = value?.default ?? {};
+	if (!Array.isArray(engine?.voices) || !Array.isArray(engine.languages)) return null;
+	if (typeof voice !== "string" || typeof language !== "string") return null;
+	const named = (list: Named) => list.map(({ id, name }) => ({ id: String(id), name: String(name) }));
 	return {
-		engines: value.engines.map((engine) => ({
-			id: text(engine.id),
-			name: text(engine.name),
-			streaming: engine.streaming === true,
-			voices: (Array.isArray(engine.voices) ? engine.voices : []).map((voice) => ({
-				id: text(voice.id),
-				name: text(voice.name),
-			})),
-			languages: (Array.isArray(engine.languages) ? engine.languages : []).map((language) => ({
-				id: text(language.id),
-				name: text(language.name),
-			})),
-			...(typeof engine.defaultLanguage === "string" ? { defaultLanguage: engine.defaultLanguage } : {}),
-		})),
-		default: {
-			engine: text(value.default.engine),
-			voice: text(value.default.voice),
-			...(typeof value.default.language === "string" ? { language: value.default.language } : {}),
-		},
+		voices: named(engine.voices),
+		languages: named(engine.languages),
+		defaultVoice: voice,
+		defaultLanguage: language,
 	};
 }
 
@@ -183,7 +192,8 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ServiceState, (_params, self) => {
 		const configured = self.writable(false);
 		const voices = self.writable<Voices | null>(null);
-		const failure = self.writable<string | null>(null);
+		const failure = self.writable<ServiceFailure | null>(null);
+		const version = self.writable<string | null>(null);
 		// Asks run one after another; one asked while one runs asks once more after it.
 		let running: Promise<void> | undefined;
 		let again = false;
@@ -191,20 +201,13 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			do {
 				again = false;
 				const speech = await currentSpeech(ctx);
-				configured.set(speech !== undefined);
-				if (speech === undefined) {
-					voices.set(null);
-					failure.set(null);
-					continue;
-				}
-				try {
-					const found = await fetchVoices(speech, ctx);
-					voices.set(found);
-					failure.set(null);
-				} catch (error) {
-					voices.set(null);
-					failure.set(error instanceof Error ? error.message : String(error));
-				}
+				const found =
+					speech === undefined ? { voices: null, failure: null, version: null } : await askService(speech, ctx);
+				voices.set(found.voices);
+				failure.set(found.failure);
+				version.set(found.version);
+				// One that is only silent now keeps the microphone: it comes back.
+				configured.set(speech !== undefined && (found.failure === null || found.failure.kind === "unreachable"));
 			} while (again);
 		};
 		const refresh = async (ctx: Ctx): Promise<null> => {
@@ -225,13 +228,21 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			for (;;) {
 				const { phase } = own.progress.value;
 				await refresh(ctx);
-				await until(own.progress, (now) => now.phase !== phase, ctx);
+				// A download elsewhere is looked at again; `until` ends with the wait.
+				const wait = failure.value?.kind === "models" ? AbortSignal.timeout(MODELS_MS) : undefined;
+				const within = wait && ctx.abortSignal ? AbortSignal.any([wait, ctx.abortSignal]) : wait;
+				await until(own.progress, (now) => now.phase !== phase, within ? withAbortSignal(within, ctx) : ctx).catch(
+					(error: unknown) => {
+						if (!wait?.aborted || ctx.abortSignal?.aborted) throw error;
+					},
+				);
 			}
 		});
 		return {
 			configured: self.derive([configured], ([value]) => value),
 			voices: self.derive([voices], ([value]) => value),
 			failure: self.derive([failure], ([value]) => value),
+			version: self.derive([version], ([value]) => value),
 			refresh,
 		};
 	});
@@ -249,6 +260,7 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 				configured: state.configured,
 				voices: state.voices,
 				failure: state.failure,
+				version: state.version,
 				refresh: (ctx) => state.refresh(ctx),
 				roomUrl: async ({ session, conversation }, ctx) => {
 					// The calling sign-in, not the object's principal: one object serves every sign-in of the person.
@@ -275,7 +287,12 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 			return {
 				url: () => self.derive([row], ([{ rows }]) => rows[0]?.url ?? ""),
 				tokenSet: () => self.derive([row], ([{ rows }]) => (rows[0]?.token ?? "") !== ""),
-				own: () => self.derive([ownRow], ([{ rows }]) => rows[0]?.on ?? false),
+				// Nobody chose yet: this machine, unless an address was set before there was a choice.
+				own: () =>
+					self.derive([ownRow, row, own.progress], ([chosen, address, { supported }]) =>
+						chosen.rows[0] === undefined ? supported && (address.rows[0]?.url ?? "") === "" : chosen.rows[0].on,
+					),
+				asked: () => self.derive([ownRow], ([{ rows }]) => rows[0]?.on ?? false),
 				ownProgress: () => self.derive([own.progress], ([value]) => value),
 				setOwn: async ({ own: on }, ctx) => {
 					await store.setOwn({ speech: thing, on }, ctx);
@@ -301,8 +318,8 @@ export function serveSpeech(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
-		// Version 1's holders bind: version 2 only added members.
-		accepts: { 1: {} },
+		// Older holders bind: later versions only added members.
+		accepts: { 1: {}, 2: {} },
 		making: async ({ thing }, ctx) => {
 			await (await ctx.get(VoiceStore, {})).setSpeech({ speech: thing, url: null, token: null }, ctx);
 		},

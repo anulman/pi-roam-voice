@@ -3,7 +3,7 @@
 <data>). Needs numpy and onnxruntime:
 VOICELIKE=<data>/voicelike.pcm cargo test --release -p pi-speech voicelike -- --ignored
 python crates/server/tests/fixtures/vad.py <data>
-voicelike.json also holds what the Python service made of the sound with Silero 4: the probabilities it followed and its
+voicelike.json also holds what sherpa-onnx's rules made of the sound with Silero 4: the probabilities it followed and its
 utterances ("followed", "cases"). They stay as they are: they prove the rules.
 """
 import json, struct, sys

@@ -26,7 +26,6 @@ export function playSample(voice: ResolvedVoice): void {
 	};
 	playing = mine;
 	const query = new URLSearchParams({
-		engine: voice.engine,
 		voice: voice.voice,
 		speed: String(voice.speed),
 		language: voice.language ?? "en",

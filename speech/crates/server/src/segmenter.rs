@@ -12,7 +12,7 @@
 //! text only if the utterance's samples turn out equal.
 //!
 //! The end-of-speech pause changes per connection with `set_silence`, at the next point outside an utterance, with a new
-//! detector; sample indices go on through `base`. (As the Python service did, whose utterances these are to the sample.)
+//! detector; sample indices go on through `base`.
 
 use crate::vad::{samples, Detector, WINDOW};
 

@@ -18,6 +18,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub const ENGINE: &str = "supertonic";
+/// What `/health` says of this API: raised when a client written against it before would no longer do. The plugin asks
+/// for the least it needs (`NEEDED_API` in server-check.ts).
+const API: u32 = 1;
 const MAX_TEXT: usize = 2000;
 
 pub struct App {
@@ -28,7 +31,7 @@ pub struct App {
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
-        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/health", get(|| async { Json(json!({ "ok": true, "server": "pi-speech", "version": env!("CARGO_PKG_VERSION"), "api": API })) }))
         .route("/voices", get(|| async { Json(voices()) }))
         .route("/speak", post(speak))
         .route("/speak/stream", get(stream::handle))
@@ -81,7 +84,7 @@ pub fn voice_id(voice: &str) -> String {
     format!("{ENGINE}-{voice}")
 }
 
-/// What Python calls false: absent, null, "", 0, false.
+/// Whether a field says something: not when it is absent, null, "", 0 or false.
 fn given(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::Null | Value::Bool(false) => None,

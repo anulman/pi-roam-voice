@@ -1,4 +1,4 @@
-"""Writes sentences.json with the Python service's splitter: python sentences.py <folder of supertonic_helper.py>"""
+"""Writes sentences.json with Supertone's own splitter: python sentences.py <folder of its py/helper.py, as supertonic_helper.py>"""
 import json, random, re, sys, types
 sys.modules["onnxruntime"] = types.SimpleNamespace(InferenceSession=object, SessionOptions=object)
 sys.path.insert(0, sys.argv[1])

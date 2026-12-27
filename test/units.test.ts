@@ -25,7 +25,7 @@ describe("the bridge", () => {
 		for (const command of [
 			{ type: "reset" },
 			{ type: "vad", silence: 0.8 },
-			{ type: "config", engine: "supertonic", voice: "supertonic-F1", speed: 1 },
+			{ type: "config", voice: "supertonic-F1", speed: 1 },
 			{ type: "speak", id: "a-0", text: "Hello." },
 			{ type: "cancel" },
 		])
@@ -38,49 +38,38 @@ describe("the bridge", () => {
 });
 
 describe("the service's voices", () => {
-	it("reads /voices, an engine without languages listing none", () => {
+	it("reads /voices, and nothing of another shape", () => {
 		const voices = voicesOf(FAKE_VOICES);
 		assert.deepEqual(
-			voices?.engines.map((engine) => [engine.id, engine.voices.length, engine.languages.length, engine.streaming]),
-			[
-				["supertonic", 2, 2, false],
-				["pocket", 1, 0, true],
-			],
+			voices?.voices.map((voice) => voice.id),
+			["supertonic-F1", "supertonic-M1"],
 		);
-		assert.deepEqual(voices?.default, { engine: "supertonic", voice: "supertonic-F1", language: "en" });
-		assert.equal(voicesOf({ nothing: true }), null);
-		assert.equal(voicesOf(null), null);
+		assert.equal(voices?.languages.length, 2);
+		assert.deepEqual([voices?.defaultVoice, voices?.defaultLanguage], ["supertonic-F1", "en"]);
+		for (const other of [null, { nothing: true }, { engines: [] }, { engines: [{ voices: [] }], default: {} }])
+			assert.equal(voicesOf(other), null);
 	});
 
-	it("resolves a choice against the offer: the service's default for none, its engine's default for a lost voice", () => {
+	it("resolves a choice against the offer: the server's default for none and for what it doesn't have", () => {
 		const voices = voicesOf(FAKE_VOICES);
-		assert.deepEqual(resolved(voices, null), {
-			engine: "supertonic",
-			voice: "supertonic-F1",
-			speed: 1.05,
-			language: "en",
-		});
-		assert.deepEqual(resolved(voices, { engine: "supertonic", voice: "supertonic-M1", speed: 1.2, language: "de" }), {
-			engine: "supertonic",
-			voice: "supertonic-M1",
-			speed: 1.2,
-			language: "de",
-		});
-		// An engine the service no longer has (a voice chosen when it had Kokoro): the service's default.
-		assert.deepEqual(resolved(voices, { engine: "kokoro", voice: "kokoro-af_heart", speed: 1, language: "en" }), {
-			engine: "supertonic",
-			voice: "supertonic-F1",
-			speed: 1,
-			language: "en",
-		});
-		// A voice the service no longer has: its engine's first; an English-only engine: no language.
-		assert.deepEqual(resolved(voices, { engine: "pocket", voice: "pocket-gone", speed: 1, language: "de" }), {
-			engine: "pocket",
-			voice: "pocket-alba",
-			speed: 1,
-		});
+		const byDefault = { voice: "supertonic-F1", speed: 1.05, language: "en" };
+		assert.deepEqual(resolved(voices, null), byDefault);
+		const chosen = { engine: "supertonic", voice: "supertonic-M1", speed: 1.2, language: "de" };
+		assert.deepEqual(resolved(voices, chosen), { voice: "supertonic-M1", speed: 1.2, language: "de" });
+		// Saved when the speech service had Kokoro and Pocket: the default voice, the speed and the language kept.
+		for (const [engine, voice] of [
+			["kokoro", "kokoro-af_heart"],
+			["pocket", "pocket-alba"],
+		] as const)
+			assert.deepEqual(resolved(voices, { engine, voice, speed: 1.2, language: "de" }), {
+				...byDefault,
+				speed: 1.2,
+				language: "de",
+			});
+		assert.equal(resolved(voices, { ...chosen, language: "xx" }).language, "en");
+		assert.deepEqual(resolved(null, chosen), { voice: "supertonic-M1", speed: 1.2, language: "de" });
 		assert.deepEqual(
-			languagesOf(voices?.engines[0]).map((language) => language.id),
+			languagesOf(voices).map((language) => language.id),
 			["en", "de"],
 		);
 	});

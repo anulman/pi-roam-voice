@@ -15,8 +15,7 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
   quiet", "never mind") to stop the agent too.
 - **Tap the orb** while an answer is read to stop the reading; tap it again to turn voice mode off. The small
   microphone beside it mutes you while keeping voice mode on.
-- **Your voice:** Your settings → Voice: the voice (every engine's voices; a tap plays it), the language it speaks
-  where the engine has several, the speed, and the pause before what you said is sent. These are your preferences:
+- **Your voice:** Your settings → Voice: the voice (a tap plays it), the language it speaks, the speed, and the pause before what you said is sent. These are your preferences:
   the same in every conversation and on every browser.
 - **On a phone:** the tap that turns voice mode on also unlocks the audio (iOS Safari plays audio only after a tap).
   The screen stays on while voice mode runs, where the browser can keep it on. If the browser holds the audio back
@@ -36,7 +35,7 @@ pi-roam plugin install https://github.com/badlogic/pi-roam-voice@release
 
 The `release` branch is the plugin with its speech server for every system, made by CI at each release. **It appears with
 the next release; until then install without `@release`.** That is `main`, the source: without the executables, so there
-the speech service can only be at an address, until you build one (`speech/README.md`).
+the speech server can only run on another machine, until you build one (`speech/README.md`).
 
 The plugin has no runtime dependencies (Pi Roam, React and Elanor are the running Pi's). Its `devDependencies` point
 at a local release of Pi Roam (`file:` tarballs on the author's machine), for checking and testing only. To develop it
@@ -47,51 +46,41 @@ elsewhere, make a local release from a Pi Roam checkout and point the `file:` pa
 npm run release:roam:local -- --out ~/pi-roam-release --skip-test   # in the Pi Roam checkout
 ```
 
-## The speech service
+## The speech server
 
-Voice mode needs a speech service. The plugin brings one, and it can use one elsewhere.
+Voice mode works with one speech server, `pi-speech`: speech to text with Silero VAD and Parakeet TDT 0.6B v3, text to
+speech with Supertonic 3, on the CPU. The plugin brings it, one executable per system in `bin/`. It runs on the Pi's
+machine or on another one. The **Speech service** (`badlogic.voice.speech`) says where: Global's Settings (Settings →
+What is here, under Configuration).
 
-**On this machine** (Global's Settings → Speech service → Where it runs). The plugin's own speech server, `pi-speech`:
-one executable per system in `bin/` (speech to text with Silero VAD and Parakeet TDT 0.6B v3, text to speech with
-Supertonic 3; CPU only). Nothing else to install, no address, no token, no domain.
+### On this machine
 
-- The first time it downloads its models, about 1.1 GB, into the Pi's cache folder (`badlogic.voice/models`), each file
-  checked; a download that broke goes on where it stopped. The Settings show how far it is.
+The default. **On a fresh install nothing runs and nothing is downloaded** until an Admin of Global presses **Download 1.1
+GB and start** there; the voices' licence is linked beside it. Until then no composer shows a microphone. (An agent that
+is Admin of Global can do it with `badlogic__voice__speech__configure`, `own: true`.)
+
+- Its models go into the Pi's cache folder (`badlogic.voice/models`), each file checked; a download that broke goes on
+  where it stopped. The Settings show how far it is, then the server's version and voices.
 - It listens on 127.0.0.1 only, on a free port, with a token made at each start. It starts and ends with the Pi, and is
   started again should it die.
 - It holds the models in memory (1.0 to 1.3 GB) only while voice mode is in use, and 10 minutes after.
 - What you say never leaves the machine the Pi runs on.
-- Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer an address only.
-- **The voices' licence binds who uses them.** Supertonic 3 is free, also commercially, under OpenRAIL-M: among its use
-  restrictions are no medical advice, no imitating people without consent, and saying that a machine speaks where its
-  speech is published. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has it whole, with Parakeet's (CC BY 4.0, NVIDIA).
+- Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer another machine only.
 
-**At an address.** The same server, or [sts-server](https://github.com/earendil-works/sts-server), on another machine:
-for a Pi on a small one. Voice mode uses its `/room` WebSocket, `GET /voices` and `POST /speak`, each with `Authorization:
-Bearer $VOICE_TOKEN`:
+### On another machine
 
-```sh
-VOICE_TOKEN=$(openssl rand -hex 32) HOST=0.0.0.0 PORT=8000 pi-speech serve --download --data ~/.cache/pi-speech
-```
+For a Pi on a small machine: start the same `pi-speech` on a stronger one, as [speech/README.md](speech/README.md#on-another-machine)
+says, choose **On another machine**, and give:
 
-Put it behind an https reverse proxy (Caddy: `voice.example.com { reverse_proxy 127.0.0.1:8000 }`).
+1. **Its address:** `https://voice.example.com`, or `http://` within a network you trust.
+2. **Its token:** the `VOICE_TOKEN` it was started with, in New token. It is kept in Pi's Secrets; no page and no worker
+   ever gets it back, and the field clears once it is stored.
 
-A voice chosen earlier that the service no longer has (Kokoro's or Pocket's) falls back to its default.
+The Pi asks what answers there before it uses it (`GET /health`: the name, the version, the API's number). Settings and
+everyone's Voice section say when it doesn't answer, refuses the token, is still downloading its models, is too old, or is
+no pi-speech at all: other speech services don't work.
 
-## Setting it up in your Pi (the owner)
-
-The **Speech service** (`badlogic.voice.speech`) is seeded in Global, so every session reaches it. It is configuration:
-Global's Settings (Settings → What is here, under Configuration) lists it. Nothing runs until you choose **On this
-machine** there. For one at an address instead:
-
-1. **Address:** your service's https address, `https://voice.example.com` (no trailing slash needed).
-2. **Token:** its `VOICE_TOKEN`, in New token. It is kept in Pi's Secrets; no page and no worker ever gets it back, and
-   the field clears once it is stored.
-
-Its Voices row then counts the service's engines and voices (or says why it doesn't answer). The microphone shows in the
-composers once the service is ready.
-
-Or set the token from a shell on the server's machine without it appearing anywhere else (not in a form, a tool call
+The token can also be set from a shell on the Pi's machine without it appearing anywhere else (not in a form, a tool call
 or a transcript): the Speech service makes a single-use address valid for 5 minutes (its `tokenDrop`; for an agent that
 is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a POST's body:
 
@@ -99,13 +88,18 @@ is Admin of Global, `badlogic__voice__speech__drop`), which takes the token as a
 sed -n 's/^VOICE_TOKEN=//p' .env | curl -fsS --data-binary @- "https://<your pi><path>"
 ```
 
-Agents also get `badlogic__voice__speech__read` (where it runs, the address, whether the token is set) and `__configure`
-(where it runs, the address; Admin of Global).
+### More
 
-The agents have these three tools from a set, **Speech service tools** (`badlogic.voice.tools`): one at Global with every
-tool on. Settings → Things → Agent tools → Speech service tools switches single ones off for a place and everything below
-it (Override here), or takes them out (Disable here). A closed place (Inherit things off) has none until somebody lets the
-set in or makes one there. Voice mode doesn't depend on it.
+- A choice made before stays: an address set by an earlier version keeps being used, if a pi-speech answers there.
+- A voice saved by a version that had other engines falls back to the default voice; speed and language stay.
+- **The voices' licence binds who uses them.** Supertonic 3 is free, also commercially, under OpenRAIL-M: among its use
+  restrictions are no medical advice, no imitating people without consent, and saying that a machine speaks where its
+  speech is published. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has it whole, with Parakeet's (CC BY 4.0, NVIDIA).
+- Agents get `badlogic__voice__speech__read` (where it runs, what it is doing), and `__configure` and `__drop` with Admin
+  of Global. They have these three tools from a set, **Speech service tools** (`badlogic.voice.tools`): one at Global with
+  every tool on. Settings → Things → Agent tools → Speech service tools switches single ones off for a place and everything
+  below it (Override here), or takes them out (Disable here). A closed place (Inherit things off) has none until somebody
+  lets the set in or makes one there. Voice mode doesn't depend on it.
 
 ## Turning it on
 
@@ -148,6 +142,7 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | --- | --- |
 | `contract.ts` | the Speech service kind, the speech service tools, `VoiceService`, `VoiceMode`, the preferences, the routes |
 | `store.ts` | the speech service's address and token handle, and whether it runs on this machine |
+| `server-check.ts` | whether a pi-speech, new enough, answers at an address |
 | `own-process.ts`, `own-speech.ts` | the plugin's own speech server: kept running, its download followed |
 | `speech/` | the source of the plugin's own speech server, in Rust |
 | `bin/` | that server for each system (`pi-speech-<system>-<arch>`), built from it: not in git, but on the `release` branch |
@@ -160,8 +155,8 @@ Open a session, tap the microphone beside Send, and allow the microphone. Pick y
 | `web.tsx` | the page's registrations |
 | `voice-button.tsx` | the composer's microphone and orb, and an error under the composer |
 | `voice-settings.tsx` | the Voice section of the person's settings |
-| `speech-settings.tsx`, `autosave-row.tsx` | the Speech service's Settings part |
-| `choice.ts`, `page-fetch.ts` | a voice against the service's offer; samples and the voice log from the page |
+| `speech-settings.tsx`, `speech-failure.tsx`, `autosave-row.tsx` | the Speech service's Settings part, and why it can't be used |
+| `choice.ts`, `page-fetch.ts` | a voice against the server's offer; samples and the voice log from the page |
 | `voice/` | p2's voice pipeline, ported |
 
 ## Develop
@@ -174,8 +169,8 @@ npm test
 npm run test:page
 speech/scripts/cross.sh   # the speech server for every system into bin/ (needs Rust and zig)
 npm run package -- /tmp/voice   # the plugin as it is installed
-# the round trip through the bridge against the real speech service (the token read from the file, never printed):
-BADLOGIC_VOICE_REAL=~/voice.mariozechner.at/.env node --import @earendil-works/pi-roam/v1/testing/register --test test/e2e.test.ts
+# the round trip through the bridge against a real pi-speech (the token read from the file, never printed):
+BADLOGIC_VOICE_REAL_URL=http://127.0.0.1:8000 BADLOGIC_VOICE_REAL=<file with VOICE_TOKEN=...> node --import @earendil-works/pi-roam/v1/testing/register --test test/e2e.test.ts
 ```
 
 ## License

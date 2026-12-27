@@ -1,17 +1,28 @@
 // Voice mode's HTTP routes on the server:
 //
-//   GET  <SAMPLE_PATH>?engine&voice&speed&language  a short sample of a voice as audio/wav, for a signed-in person
+//   GET  <SAMPLE_PATH>?voice&speed&language  a short sample of a voice as audio/wav, for a signed-in person
 //                                                   (the Voice section of their settings), kept per voice and text
 //   POST <LOG_PATH>  { client, events: [{ t, message }] }  the page's voice diagnostics, one `[badlogic.voice …]`
 //                                                   line each in the server's log (a phone's console is out of reach)
 //   POST <TOKEN_PATH>/<nonce>  the token as the body: a token drop (`SpeechKind.tokenDrop`), single use, 5 minutes;
 //                                                   public: the nonce is the capability
 
-import { type Ctx, checkValue, contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
+import {
+	type Ctx,
+	checkValue,
+	contribute,
+	type FacetHost,
+	num,
+	obj,
+	type PiRoamPrincipal,
+} from "@earendil-works/pi-roam/v1";
 import { Http, type HttpRequest, type HttpResponse } from "@earendil-works/pi-roam/v1/server";
-import { Language, LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechToken, TOKEN_PATH, VoiceChoice } from "./contract.ts";
+import { Language, LOG_PATH, SAMPLE_PATH, SAMPLE_TEXT, SpeechToken, TOKEN_PATH, VoiceId } from "./contract.ts";
 import { voicePlugin } from "./plugin.ts";
-import { currentSpeech, ServiceState, type SpeechAddress, storeToken, takeDrop, withToken } from "./speech.ts";
+import { ServiceState, type SpeechAddress, storeToken, takeDrop, usableSpeech, withToken } from "./speech.ts";
+
+/** The voice and speed of a sample. */
+const SampleVoice = obj({ voice: VoiceId, speed: num({ min: 0.5, max: 2 }) });
 
 /** How many samples are kept (a few voices tried in a row play again at once). */
 const KEPT_SAMPLES = 24;
@@ -38,17 +49,16 @@ export function serveRoutes(host: FacetHost<PiRoamPrincipal>): void {
 async function sample(request: HttpRequest, ctx: Ctx, kept: Map<string, Uint8Array>): Promise<HttpResponse> {
 	if ((ctx.principal as PiRoamPrincipal | undefined)?.kind !== "person") return { kind: "error", status: 403 };
 	const choice = {
-		engine: request.query.get("engine") ?? "",
 		voice: request.query.get("voice") ?? "",
 		speed: Number(request.query.get("speed") ?? "1"),
 	};
 	const language = request.query.get("language") ?? "en";
-	if (checkValue(VoiceChoice, choice) !== undefined || checkValue(Language, language) !== undefined)
+	if (checkValue(SampleVoice, choice) !== undefined || checkValue(Language, language) !== undefined)
 		return { kind: "error", status: 400 };
-	const speech = await currentSpeech(ctx);
+	const speech = await usableSpeech(ctx);
 	if (speech === undefined) return { kind: "error", status: 503, message: "No speech service" };
 	const text = SAMPLE_TEXT[language.split("-")[0] ?? "en"] ?? SAMPLE_TEXT.en!;
-	const key = JSON.stringify([speech.url, choice.engine, choice.voice, choice.speed, language, text]);
+	const key = JSON.stringify([speech.url, choice.voice, choice.speed, language, text]);
 	let audio = kept.get(key);
 	if (audio === undefined) {
 		const answer = await withToken(speech, ctx, (token) => synthesize(speech, token, choice, language, text));
@@ -78,20 +88,16 @@ async function sample(request: HttpRequest, ctx: Ctx, kept: Map<string, Uint8Arr
 export async function synthesize(
 	speech: Pick<SpeechAddress, "url">,
 	token: string,
-	choice: { readonly engine: string; readonly voice: string; readonly speed: number },
+	choice: { readonly voice: string; readonly speed: number },
 	language: string,
 	text: string,
 ): Promise<Uint8Array | undefined> {
-	const ask = (withLanguage: boolean) =>
-		fetch(`${speech.url}/speak`, {
-			method: "POST",
-			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-			body: JSON.stringify({ text, ...choice, ...(withLanguage ? { language } : {}) }),
-			signal: AbortSignal.timeout(30_000),
-		});
-	let reply = await ask(true);
-	// An engine without the language (English-only voices) says it in its own.
-	if (reply.status === 400) reply = await ask(false);
+	const reply = await fetch(`${speech.url}/speak`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+		body: JSON.stringify({ text, ...choice, language }),
+		signal: AbortSignal.timeout(30_000),
+	});
 	return reply.ok ? new Uint8Array(await reply.arrayBuffer()) : undefined;
 }
 

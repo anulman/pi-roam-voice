@@ -1,5 +1,5 @@
 // A person's voice room on the server: `WS <ROOM_PATH>/<session>/<conversation>` (reached through a single-use address,
-// `VoiceService.roomUrl`) bridged to the speech service's `/room` (sts-server: p2's voice protocol, `voice/protocol.ts`).
+// `VoiceService.roomUrl`) bridged to the speech service's `/room` (pi-speech's, `voice/protocol.ts`).
 // The page talks only to Pi; Pi signs in to the service with the token (from Secrets, never sent to a page) and tells
 // it who is talking, from the request's person, never from the page.
 //
@@ -22,7 +22,7 @@ import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, Http, type HttpRequest, People, SessionAccess } from "@earendil-works/pi-roam/v1/server";
 import { MAX_SPEAK_TEXT, ROOM_PATH } from "./contract.ts";
 import { voicePlugin } from "./plugin.ts";
-import { currentSpeech, withToken } from "./speech.ts";
+import { usableSpeech, withToken } from "./speech.ts";
 
 /** A browser's text commands the room takes (anything else is dropped): p2's voice protocol, the owner's. */
 const COMMANDS = new Set(["reset", "vad", "config", "speak", "cancel"]);
@@ -103,10 +103,10 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 		socket.close(1008, "You may not send to this session's agent");
 		return;
 	}
-	const speech = await currentSpeech(ctx);
+	const speech = await usableSpeech(ctx);
 	if (speech === undefined) {
 		void access.stop();
-		socket.close(UNSET_CODE, "The speech service has no address or token yet: set it in Global's Settings");
+		socket.close(UNSET_CODE, "The speech service isn't set up, or isn't pi-speech: see Global's Settings");
 		return;
 	}
 	const name = await personName(ctx, person);

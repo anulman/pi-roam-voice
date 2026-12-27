@@ -242,7 +242,7 @@ export class SpeechPlayback {
 		);
 	}
 
-	/** PCM16LE mono; `sampleRate` defaults to the stream's (a later sentence may come from another engine). */
+	/** PCM16LE mono; `sampleRate` defaults to the stream's (a later sentence may have another). */
 	pushPcmAudio(pcm: Uint8Array, sampleRate?: number): void {
 		const stream = this.#activePcmStream;
 		const audioContext = this.#audioContext;

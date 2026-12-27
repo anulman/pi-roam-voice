@@ -32,6 +32,7 @@ const VOICES = {
 const server = createServer((request, response) => {
 	const answer = (status, value) =>
 		response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+	if (request.url === "/health") return answer(200, { ok: true, server: "pi-speech", version: "0.2.0", api: 1 });
 	if (request.headers.authorization !== `Bearer ${process.env.VOICE_TOKEN}`) return answer(401, {});
 	if (request.url === "/voices") return answer(200, VOICES);
 	if (request.url === "/die") process.exit(1);

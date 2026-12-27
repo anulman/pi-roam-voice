@@ -109,8 +109,8 @@ export type VoiceChat = {
 	stop(): Promise<{ readonly restored: readonly string[] }>;
 };
 
-/** The engine and voice of the speech service (IDs from its `/voices`), the speed, and the language (if it has several). */
-export type VoiceSettings = { engine: string; voice: string; speed: number; language?: string };
+/** The voice (an ID of the speech server's), the speed and the language. */
+export type VoiceSettings = { voice: string; speed: number; language?: string };
 
 const targetSttSampleRate = 16000;
 /** The room's largest microphone frame: 16000 bytes of PCM16. */
@@ -739,10 +739,9 @@ export class VoiceEngine {
 
 	/** The owner's voice for the room. */
 	#sendConfig(): void {
-		const { engine, voice, speed, language } = this.#settings();
+		const { voice, speed, language } = this.#settings();
 		this.#send({
 			type: "config",
-			...(engine ? { engine } : {}),
 			...(voice ? { voice } : {}),
 			speed,
 			...(language ? { language } : {}),
@@ -780,7 +779,7 @@ export class VoiceEngine {
 		else if (event.type === "member_left") {
 			this.#members.delete(event.member.id);
 			this.#talking.delete(event.member.id);
-		} else if (event.type === "config") this.#log(`room voice ${event.engine}/${event.voice} ${event.speed}`);
+		} else if (event.type === "config") this.#log(`room voice ${event.voice} ${event.speed}`);
 		else if (event.type === "vad") this.#log(`pause before sending: ${event.silence} s`);
 		else if (event.type === "speak_ack") {
 			if (event.duplicate) this.#log(`sentence ${event.id}: already said (another tab)`);

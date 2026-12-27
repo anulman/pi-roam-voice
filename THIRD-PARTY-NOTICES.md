@@ -45,7 +45,7 @@ executables (`speech/crates/server/assets/silero.bin`).
 
 Linked into the executables: [licenses/rust-crates.txt](licenses/rust-crates.txt), each with its licence.
 
-## From Python packages the server replaces
+## Text for the voices
 
 How text is prepared for Supertonic and split into sentences follows Supertone's
 [supertonic](https://github.com/supertone-inc/supertonic) (MIT, © 2025 Supertone Inc.).

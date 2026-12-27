@@ -1,6 +1,5 @@
 // The whole API as a client sees it, against any server that speaks it: `VOICE_TOKEN=... node tests/client.mjs <url>`.
-// Run against the Python service it replaces and this one, both must pass (`--record <file>` keeps what was heard, to
-// compare). Needs Node 22 or newer, nothing else.
+// `--record <file>` keeps what was heard, to compare. Needs Node 22 or newer, nothing else.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -135,7 +134,9 @@ const words = (text) =>
 
 const tests = {
 	async health() {
-		assert.deepEqual(await (await fetch(`${url}/health`)).json(), { ok: true });
+		const health = await (await fetch(`${url}/health`)).json();
+		assert.deepEqual([health.ok, health.server, health.api], [true, "pi-speech", 1]);
+		assert.match(health.version, /^\d+\.\d+\.\d+$/);
 		assert.equal((await fetch(`${url}/voices`)).status, 401);
 		assert.equal((await fetch(`${url}/voices`, { headers: { Authorization: "Bearer no" } })).status, 401);
 	},

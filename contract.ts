@@ -1,15 +1,15 @@
 // Voice mode's names, as data every facet imports:
 //
-// - the Speech service (`badlogic.voice.speech`): the speech service's address and whether its token is set, one in
-//   Pi, seeded in Global so every session reaches it; the token is kept in Secrets and never leaves the server. Admins
-//   of Global (the owner) manage it.
+// - the Speech service (`badlogic.voice.speech`): where pi-speech runs, this machine or another one's address and token,
+//   one in Pi, seeded in Global so every session reaches it; the token is kept in Secrets and never leaves the server.
+//   Admins of Global (the owner) manage it.
 // - the speech service tools (`badlogic.voice.tools`): the set a place's agents get the tools over the speech service
 //   from. Voice mode itself never depends on it.
-// - `VoiceService` (on the server): the service's engines and voices for every person, and a single-use address of a
+// - `VoiceService` (on the server): the service's voices for every person, and a single-use address of a
 //   conversation's voice room for a person who may send to its agent.
 // - `VoiceMode` (on a session's worker): a person's voice mode in one conversation, which turns the prompt section on
 //   (short spoken answers), for whoever may send there.
-// - the person's voice (engine, voice, speed, language) and their pause before an utterance is sent: preferences, so
+// - the person's voice (voice, speed, language) and their pause before an utterance is sent: preferences, so
 //   each person keeps one choice on every browser and in every conversation.
 // - the routes: the voice room's socket, a voice's sample, the page's voice log, and the token drop.
 
@@ -44,32 +44,33 @@ export const SpeechUrl = str({ min: 1, max: 500, pattern: "^https?://[^\\s/]+(/[
 /** A speech service's bearer token. */
 export const SpeechToken = str({ min: 1, max: 4096 });
 
-/** A voice id of the speech service (`supertonic-F1`), or an engine's (`supertonic`). */
-const VoiceId = str({ min: 1, max: 64, pattern: "^[A-Za-z0-9_-]+$" });
+/** A voice's id (`supertonic-F1`). */
+export const VoiceId = str({ min: 1, max: 64, pattern: "^[A-Za-z0-9_-]+$" });
 
 /** A language: the service's ISO 639-1 code ("en", "de"), a BCP 47 tag accepted too ("pt-BR"). */
 export const Language = str({ min: 2, max: 20, pattern: "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$" });
 
-/** The speech service's `GET /voices`: its engines (their voices and languages) and its default. */
+/** The speech server's voices and languages, with its defaults. */
 export const Voices = obj({
-	engines: arr(
-		obj({
-			id: str(),
-			name: str(),
-			streaming: bool(),
-			voices: arr(obj({ id: str(), name: str() })),
-			languages: arr(obj({ id: str(), name: str() })),
-			defaultLanguage: opt(str()),
-		}),
-	),
-	default: obj({ engine: str(), voice: str(), language: opt(str()) }),
+	voices: arr(obj({ id: str(), name: str() })),
+	languages: arr(obj({ id: str(), name: str() })),
+	defaultVoice: str(),
+	defaultLanguage: str(),
 });
 export type Voices = Static<typeof Voices>;
 
-/** One engine of `Voices`. */
-export type TtsEngine = Voices["engines"][number];
+/**
+ * Why the speech server can't be used: it doesn't answer (`detail`: why), it refuses the token, it is no pi-speech, it
+ * is too old (`detail`: its version), or its models aren't there yet (`detail`: the percent downloaded, "" while none
+ * is).
+ */
+export const ServiceFailure = obj({ kind: oneOf("unreachable", "token", "other", "old", "models"), detail: str() });
+export type ServiceFailure = Static<typeof ServiceFailure>;
 
-/** A person's voice: an engine of the speech service, one of its voices, the speed, and the language it speaks. */
+/**
+ * A person's voice: one of the speech server's, the speed, and the language it speaks. `engine` is always `ENGINE`: it is
+ * from versions whose speech service had several, and dropping it would change what is stored.
+ */
 export const VoiceChoice = obj({
 	engine: VoiceId,
 	voice: VoiceId,
@@ -77,6 +78,9 @@ export const VoiceChoice = obj({
 	language: opt(Language),
 });
 export type VoiceChoice = Static<typeof VoiceChoice>;
+
+/** The `engine` of every `VoiceChoice`. */
+export const ENGINE = "supertonic";
 
 /**
  * What the speech server that ships with the plugin is doing: `supported` where the plugin has one for this machine;
@@ -119,18 +123,23 @@ const SpeechKindV1 = voicePlugin.thing("speech", {
 	seed: { name: "Speech service", input: {} },
 });
 
-/**
- * The speech service: one in Pi, in Global; where it is: on this machine (`own`: the plugin's own speech server), or at
- * an address, with whether its token is set (the token stays in Secrets).
- */
-export const SpeechKind = SpeechKindV1.evolve((e) =>
+/** Version 2: it may run on this machine. */
+const SpeechKindV2 = SpeechKindV1.evolve((e) =>
 	e
 		.addState("own", bool())
 		.addState("ownProgress", OwnProgress)
-		/** Runs the speech service on this machine, or uses the address again. Trying it again retries what failed. */
 		.addMethod("setOwn", obj({ own: bool() }), nul())
 		.changeTick("read", { gives: ["url", "tokenSet", "own", "ownProgress"] })
 		.changeTick("manage", { gives: ["read", "setUrl", "setToken", "tokenDrop", "setOwn"] }),
+);
+
+/**
+ * The speech service: one in Pi, in Global, always pi-speech; where it runs: on this machine (`own`: the plugin's own,
+ * the default where it has one for the machine), or on another one at an address, with whether its token is set (the
+ * token stays in Secrets). `asked`: somebody chose this machine (`setOwn`); only then it starts and downloads its models.
+ */
+export const SpeechKind = SpeechKindV2.evolve((e) =>
+	e.addState("asked", bool()).changeTick("read", { gives: ["url", "tokenSet", "own", "ownProgress", "asked"] }),
 );
 
 /** The speech service's id. */
@@ -155,20 +164,21 @@ export const SpeechToolsKind = voicePlugin.thing("tools", toolSwitches(SPEECH_SW
 export const NO_URL = "";
 
 /**
- * The speech service as people use it (on the server): its engines and voices (`voices`, null while it has no address
- * or token, or doesn't answer: `failure` says why), `refresh` asking it again, and `roomUrl`, a single-use address of
+ * The speech service as people use it (on the server): its voices (null while it isn't set up or can't be used:
+ * `failure` says why) and its version, `refresh` asking it again, and `roomUrl`, a single-use address of
  * a conversation's voice room for the calling person, who may send to the conversation's agent.
  */
 export const VoiceService = voicePlugin.remote("service", {
-	version: 1,
+	version: 2,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {
-		/** Whether the speech service has an address and a token: voice mode is offered. */
+		/** Voice mode is offered: the service is set up, and nothing but a passing silence keeps it from being used. */
 		configured: bool(),
 		voices: union([Voices, nul()]),
-		failure: union([str(), nul()]),
+		failure: union([ServiceFailure, nul()]),
+		version: union([str(), nul()]),
 	},
 	methods: {
 		refresh: method(),
@@ -216,7 +226,7 @@ export const PausePreference = voicePlugin.preference<number>("pause", {
 /** `WS <ROOM_PATH>/<session>/<conversation>`: the person's voice room of a conversation (a single-use address). */
 export const ROOM_PATH = voicePlugin.route("room");
 
-/** `GET <SAMPLE_PATH>?engine&voice&speed&language`: a short sample of a voice as audio/wav, for a signed-in person. */
+/** `GET <SAMPLE_PATH>?voice&speed&language`: a short sample of a voice as audio/wav, for a signed-in person. */
 export const SAMPLE_PATH = voicePlugin.route("sample");
 
 /** `POST <LOG_PATH>` `{ client, events: [{ t, message }] }`: the page's voice diagnostics, into the server's log. */

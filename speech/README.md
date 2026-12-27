@@ -1,8 +1,7 @@
 # pi-speech
 
 Speech to text and text to speech on this machine, as one executable: no Python, no libraries, no GPU. The voice plugin
-(the folder above) ships it for six systems and runs it. It speaks the same protocol as
-[sts-server](https://github.com/earendil-works/sts-server), the Python service it replaces.
+(the folder above) ships it for six systems and runs it.
 
 - **Speech to text:** Silero VAD 6.3 and Parakeet TDT 0.6B v3 (25 European languages).
 - **Text to speech:** Supertonic 3 (10 voices, 31 languages).
@@ -20,6 +19,25 @@ It listens on 127.0.0.1 unless `HOST` says otherwise. `PORT=0` takes a free port
 which: `{"listening": 43127}`. With `--with-parent` it ends when its standard input closes, so it never outlives the
 program that started it, however that one ended.
 
+## On another machine
+
+A Pi on a small machine can use a pi-speech elsewhere. Take the file for that machine from the plugin's `bin/`
+(`release` branch), and start it there:
+
+```sh
+export VOICE_TOKEN=$(openssl rand -hex 32); echo "$VOICE_TOKEN"   # the Pi needs it
+HOST=0.0.0.0 PORT=8000 ./pi-speech-linux-x64 serve --download --data ~/.cache/pi-speech
+curl http://127.0.0.1:8000/health   # {"ok":true,"server":"pi-speech","version":"0.2.0","api":1}
+```
+
+Then, in the Pi: Global's Settings → Speech service → On another machine, with its address and that token.
+
+- **Put https before it** when anything but a network you trust lies between the two: the token and what people say pass
+  as they are. With Caddy: `voice.example.com { reverse_proxy 127.0.0.1:8000 }`, and leave `HOST` out.
+- `--download` fetches the models at the first start, 1.1 GB; until they are there the Pi says so.
+- Keep it running with what that machine has for it: a systemd unit, launchd, a Windows service.
+- After an update of the plugin, replace the file too. The Pi says when it is too old.
+
 ## How it stays quick
 
 - **The text is there when you stop.** An utterance ends a whole pause after its last word (0.8 s and a quarter more). Where it will be cut
@@ -35,16 +53,15 @@ program that started it, however that one ended.
   about twice as fast as at full precision and 230 MB smaller, with the same words and timing. Elsewhere full precision,
   which is as fast or faster there. `PI_SPEECH_VOICE_PRECISION=full` or `8bit` decides it by hand.
 
-Medians on an Intel i9-13900 (8 fast and 16 slow cores), for sentences of 1.9, 6.9 and 17.5 s, over this API; sts-server
-in the same place:
+Medians on an Intel i9-13900 (8 fast and 16 slow cores), for sentences of 1.9, 6.9 and 17.5 s, over this API:
 
-| | sts-server | pi-speech |
-| --- | --- | --- |
-| first audio | 264 / 727 / 1655 ms | 38 / 73 / 151 ms |
-| the whole sentence | 264 / 727 / 1656 ms | 42 / 88 / 194 ms |
-| the text, after the pause that ends an utterance | 97 / 293 / 749 ms | 0 ms |
-| both models from a cold disk | | 1.1 s |
-| memory | 1.4 GB | 1.0 GB |
+| | |
+| --- | --- |
+| first audio | 38 / 73 / 151 ms |
+| the whole sentence | 42 / 88 / 194 ms |
+| the text, after the pause that ends an utterance | 0 ms |
+| both models from a cold disk | 1.1 s |
+| memory | 1.0 GB |
 
 ## How well it hears
 
@@ -71,7 +88,7 @@ Every request needs `Authorization: Bearer $VOICE_TOKEN`, but `GET /health`.
 
 | | |
 | --- | --- |
-| `GET /health` | `{"ok": true}` |
+| `GET /health` | `{"ok": true, "server": "pi-speech", "version", "api"}`, without the token. `api` counts up when an older client would no longer do |
 | `GET /voices` | the engine, its voices (`supertonic-F1`, the default, to `supertonic-M5`) and languages |
 | `POST /speak` | `{"text", "voice"?, "engine"?, "speed"?, "language"?}` to `audio/wav`, 44.1 kHz mono; `speed` 0.5 to 2 (1.05); at most 2000 characters |
 | `WS /speak/stream` | the same requests in order, streamed while they are made; can be cancelled |
@@ -124,8 +141,8 @@ PI_SPEECH_MODELS=~/.cache/pi-speech cargo test --release -- --include-ignored   
 VOICE_TOKEN=secret node tests/client.mjs http://127.0.0.1:8000                      # the whole API, against any server of it
 ```
 
-`crates/server/tests/fixtures/*.py` made the fixtures in the Python service's image: its sentence splits, its detector's
-probabilities and its utterances, which these must equal to the sample.
+`crates/server/tests/fixtures/*.py` made the fixtures: the sentence splits of Supertone's own helper, the detector's
+probabilities in ONNX Runtime, and the utterances sherpa-onnx's rules make of them, which these must equal to the sample.
 
 ## Building
 
