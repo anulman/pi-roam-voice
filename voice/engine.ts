@@ -1104,13 +1104,22 @@ export class VoiceEngine {
 
 	#onEvent(event: RoomEvent): void {
 		if (event.type === "welcome") {
+			const self = Array.isArray(event.members)
+				? event.members.filter((member) => member?.id === event.you?.id)
+				: [];
 			const owner =
-				event.you?.role === "owner" &&
-				typeof event.you.id === "string" &&
-				!!event.you.id &&
 				typeof event.room === "string" &&
 				!!event.room &&
-				Array.isArray(event.members);
+				typeof event.you?.id === "string" &&
+				!!event.you.id &&
+				typeof event.you.connectionId === "string" &&
+				!!event.you.connectionId &&
+				event.you.role === "owner" &&
+				self.length === 1 &&
+				self[0]?.role === "owner" &&
+				self[0].connections === event.you.connections &&
+				Number.isSafeInteger(event.you.connections) &&
+				event.you.connections > 0;
 			const same = owner && event.room === this.#ownerRoom && event.you.id === this.#me;
 			const returning = this.#awaitingOwner && same;
 			if (!owner || (this.#ownerRoom && !same)) this.#cancelReturn();
@@ -1126,11 +1135,23 @@ export class VoiceEngine {
 			// Joined mid-utterance: its remaining audio follows.
 			if (event.current) this.#onSpeechStart(event.current.id, event.current.sampleRate);
 			if (returning) this.#activation.rejoin();
-		} else if (event.type === "member_joined" || event.type === "member_updated")
-			this.#members.set(event.member.id, event.member);
-		else if (event.type === "member_left") {
-			this.#members.delete(event.member.id);
-			this.#talking.delete(event.member.id);
+		} else if (event.type === "member_joined" || event.type === "member_updated" || event.type === "member_left") {
+			const { member } = event;
+			if (
+				member.id === this.#me &&
+				(event.type !== "member_updated" ||
+					member.role !== "owner" ||
+					!Number.isSafeInteger(member.connections) ||
+					member.connections < 1)
+			) {
+				this.#ownerRoom = undefined;
+				this.#awaitingOwner = true;
+				this.#cancelReturn();
+			}
+			if (event.type === "member_left") {
+				this.#members.delete(member.id);
+				this.#talking.delete(member.id);
+			} else this.#members.set(member.id, member);
 		} else if (event.type === "config") this.#log(`room voice ${event.voice} ${event.speed}`);
 		else if (event.type === "vad") this.#log(`pause before sending: ${event.silence} s`);
 		else if (event.type === "speak_ack") {
