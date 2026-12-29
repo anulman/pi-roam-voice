@@ -197,10 +197,10 @@ export class Interruption {
 		return this.#release();
 	}
 
-	/**
-	 * Forgets the utterances in progress (the room's connection ended, the microphone was muted); held finals are
-	 * returned to be sent.
-	 */
+	endInput(): void {
+		this.#candidate = undefined;
+	}
+
 	reset(): { text: string | undefined; stopped: boolean } {
 		this.#candidate = undefined;
 		this.#utterances.length = 0;
