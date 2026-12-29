@@ -54,7 +54,7 @@ Voice works on its own. To share playback, install [Audio](https://github.com/an
 first. In **Plugins → Add plugin**, enter:
 
 ```text
-https://github.com/anulman/pi-roam-audio@8d6f7b60546378bbda1b6b17e331e5df0c3a6177
+https://github.com/anulman/pi-roam-audio@81a4ef8427c9c405922152e1c96579315067482f
 ```
 
 Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
