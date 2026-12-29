@@ -252,7 +252,7 @@ export class VoiceEngine {
 		},
 		dropStream: () => {
 			this.#bargeInDetector.resetStreaming();
-			this.#send({ type: "reset" });
+			if (!this.#muted) this.#send({ type: "reset" });
 			this.#update();
 		},
 		log: (message) => this.#log(message),
@@ -423,7 +423,7 @@ export class VoiceEngine {
 	}
 
 	/**
-	 * Mutes or unmutes the microphone (voice mode stays on). Muting tells the room to drop what it heard of an
+	 * Mutes or unmutes the microphone (voice mode stays on). Muting lets the room finish what it heard of an
 	 * unfinished utterance.
 	 */
 	setMuted(muted: boolean): void {
@@ -432,9 +432,9 @@ export class VoiceEngine {
 		this.#log(muted ? "microphone muted" : "microphone unmuted");
 		if (muted) {
 			this.#releaseDuplex();
-			this.#send({ type: "reset" });
-			this.#bargeInDetector.resetStreaming();
-			this.#forgetUtterances();
+			this.#bargeInDetector.discardInput();
+			this.#resampler.reset();
+			this.#interruption.endInput();
 			this.#userSpeaking = false;
 		} else if (this.#running && !document.hidden) {
 			const track = this.#micStream?.getAudioTracks()[0];
@@ -832,7 +832,7 @@ export class VoiceEngine {
 			else this.#talking.delete(event.participant);
 		} else if (event.type === "speech_start") {
 			this.#log(`speech_start${this.#speaking() ? " (while speaking)" : ""}`);
-			this.#userSpeaking = true;
+			this.#userSpeaking = !this.#muted;
 			this.#interruption.speechStart();
 		} else if (event.type === "speech_end") {
 			// The next utterance may start before this one's final arrives: speaking follows the VAD, not the finals.
