@@ -259,7 +259,7 @@ function VoiceControl({
 			remembered.add(key);
 			refused.delete(key);
 			stopOthers(key, engine);
-			void engine.start();
+			void engine.start({ duplex: true });
 		}
 	};
 	const phase = engine.phase;
