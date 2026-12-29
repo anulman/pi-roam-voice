@@ -55,7 +55,15 @@ export function available(track: MediaStreamTrack | undefined) {
 
 export class HeadsetActivation {
 	#pending?: AbortController;
+	#join?: () => void;
+	get pending() {
+		return !!this.#pending;
+	}
+	rejoin() {
+		this.#join?.();
+	}
 	cancel = () => {
+		this.#join = undefined;
 		this.#pending?.abort();
 		this.#pending = undefined;
 	};
@@ -88,6 +96,7 @@ export class HeadsetActivation {
 			const ready = () => {
 				if (this.#pending !== pending) return;
 				if (!valid() || !available(track)) return this.cancel();
+				this.#join = ready;
 				commit(valid);
 				if (lease) policy = currentPolicy();
 			};

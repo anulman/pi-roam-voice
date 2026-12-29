@@ -302,6 +302,8 @@ export class VoiceEngine {
 	readonly #members = new Map<string, RoomMember>();
 	readonly #talking = new Set<string>();
 	#me: string | undefined;
+	#ownerRoom?: string;
+	#awaitingOwner = false;
 	/** The microphone is muted (each start begins unmuted). */
 	#muted = false;
 	#deviceMuted = false;
@@ -332,6 +334,7 @@ export class VoiceEngine {
 		},
 		onContextState: (context) => {
 			if (this.#retained?.headset && !isRunning(context)) this.#releaseDuplex();
+			if (String(context.state) === "interrupted") this.#cancelReturn();
 			this.#log(`playback context ${this.#describe(context)}`);
 			if (this.#running && context.state === "running" && this.audioBlocked) {
 				this.audioBlocked = false;
@@ -495,11 +498,19 @@ export class VoiceEngine {
 			return;
 		}
 		const track = this.#micStream?.getAudioTracks()[0];
-		if (!this.#deviceMuted || !track || !this.#ready()) return;
+		if (!this.#deviceMuted || !track || this.#micAudioContext?.state !== "running") return;
+		if ((this.#awaitingOwner || !this.#ready()) && !this.#ownerRoom) return;
 		const lease = this.#output.attached();
 		this.#activation.pair(track, lease, (valid) => {
-			if (!this.#ready() || !this.#deviceMuted || track !== this.#micStream?.getAudioTracks()[0])
+			if (
+				!this.#deviceMuted ||
+				!this.#running ||
+				this.#micAudioContext?.state !== "running" ||
+				this.#output.attached() !== lease ||
+				track !== this.#micStream?.getAudioTracks()[0]
+			)
 				return this.#activation.cancel();
+			if (this.#awaitingOwner || !this.#ready()) return;
 			if (lease && !this.#restoreAudio) this.#restoreAudio = this.#headset.take(track);
 			this.#connectInput(
 				() => valid() && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
@@ -537,6 +548,10 @@ export class VoiceEngine {
 			processor.onaudioprocess = (event) => {
 				if (processor !== this.#micProcessor || !this.#running) return;
 				if (authorized) {
+					if (this.#deviceMuted && this.#ownerRoom && this.#socket?.readyState !== WebSocket.OPEN) {
+						this.#disconnectInput();
+						return;
+					}
 					if (
 						(this.#retained && !this.#retained.valid()) ||
 						!this.#ready() ||
@@ -805,6 +820,8 @@ export class VoiceEngine {
 		this.#unfollowTrack();
 		this.#releaseDuplex();
 		this.#capture++;
+		this.#ownerRoom = undefined;
+		this.#awaitingOwner = false;
 		this.#activation.cancel();
 		this.#unobserve?.();
 		this.#unobserve = undefined;
@@ -979,16 +996,20 @@ export class VoiceEngine {
 	}
 
 	#connect(): void {
+		const capture = this.#capture;
 		const duplex = this.#restoreAudio;
 		const onForbidden = () => {
+			if (capture !== this.#capture) return;
+			this.#ownerRoom = undefined;
+			this.#cancelReturn();
 			if (duplex === this.#restoreAudio) this.#releaseDuplex();
 		};
 		void this.#room.address(onForbidden).then(
 			(address) => {
-				if (this.#running && this.#socket === undefined) this.#open(address);
+				if (this.#running && capture === this.#capture && this.#socket === undefined) this.#open(address);
 			},
 			(error: unknown) => {
-				if (!this.#running) return;
+				if (!this.#running || capture !== this.#capture) return;
 				this.#report(`Voice room unavailable: ${messageOf(error)}; trying again`, true);
 				this.#reconnect = setTimeout(() => this.#running && this.#connect(), 2000);
 			},
@@ -1000,11 +1021,12 @@ export class VoiceEngine {
 		socket.binaryType = "arraybuffer";
 		this.#socket = socket;
 		socket.onopen = () => {
+			if (this.#socket !== socket) return;
 			this.#log("room socket open");
 			this.#update();
 		};
 		socket.onmessage = (event) => {
-			if (this.#socket !== socket) return;
+			if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
 			if (event.data instanceof ArrayBuffer) {
 				this.#onAudio(new Uint8Array(event.data));
 				return;
@@ -1022,11 +1044,17 @@ export class VoiceEngine {
 		};
 		socket.onclose = (event) => {
 			if (this.#socket !== socket || !this.#running) return;
-			this.#cancelReturn();
-			this.#headset.cancel();
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
 			this.#socket = undefined;
-			if (event.code === 1008 || this.#retained) this.#releaseDuplex();
+			this.#awaitingOwner = true;
+			if (event.code !== 1006 && event.code !== 1011 && event.code !== UNSET_CODE) this.#ownerRoom = undefined;
+			if (this.#ownerRoom && this.#deviceMuted && this.#activation.pending) {
+				if (this.#joining) this.#disconnectInput();
+			} else {
+				this.#cancelReturn();
+				this.#headset.cancel();
+				if (event.code === 1008 || this.#retained) this.#releaseDuplex();
+			}
 			this.#userSpeaking = false;
 			this.#forgetUtterances();
 			this.#bargeInDetector.resetStreaming();
@@ -1076,6 +1104,18 @@ export class VoiceEngine {
 
 	#onEvent(event: RoomEvent): void {
 		if (event.type === "welcome") {
+			const owner =
+				event.you?.role === "owner" &&
+				typeof event.you.id === "string" &&
+				!!event.you.id &&
+				typeof event.room === "string" &&
+				!!event.room &&
+				Array.isArray(event.members);
+			const same = owner && event.room === this.#ownerRoom && event.you.id === this.#me;
+			const returning = this.#awaitingOwner && same;
+			if (!owner || (this.#ownerRoom && !same)) this.#cancelReturn();
+			this.#ownerRoom = owner ? event.room : undefined;
+			this.#awaitingOwner = !owner;
 			this.#log(`welcome: room ${event.room} as ${event.you.id}, ${event.members.length} members`);
 			this.#clearError();
 			this.#me = event.you.id;
@@ -1085,6 +1125,7 @@ export class VoiceEngine {
 			if (this.#producer()) this.#sendConfig();
 			// Joined mid-utterance: its remaining audio follows.
 			if (event.current) this.#onSpeechStart(event.current.id, event.current.sampleRate);
+			if (returning) this.#activation.rejoin();
 		} else if (event.type === "member_joined" || event.type === "member_updated")
 			this.#members.set(event.member.id, event.member);
 		else if (event.type === "member_left") {
