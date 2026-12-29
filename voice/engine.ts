@@ -1035,6 +1035,7 @@ export class VoiceEngine {
 			this.#log("room socket open");
 			this.#update();
 		};
+		let welcomed = false;
 		socket.onmessage = (event) => {
 			if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
 			if (event.data instanceof ArrayBuffer) {
@@ -1042,7 +1043,12 @@ export class VoiceEngine {
 				return;
 			}
 			try {
-				this.#onEvent(JSON.parse(String(event.data)) as RoomEvent);
+				const message = JSON.parse(String(event.data)) as RoomEvent;
+				if (message.type === "welcome") {
+					if (welcomed) return this.#denyReturn();
+					welcomed = true;
+				}
+				this.#onEvent(message);
 			} catch (error) {
 				console.error("[voice] bad room event", error);
 			}
