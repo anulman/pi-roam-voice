@@ -8,6 +8,8 @@ it("prepares shared playback in the tap and attaches only after the microphone o
 
 it("keeps the exact input through post-grant headphone adjustment and ignores device changes while muted", (t) =>
 	start(t, true, "exact"));
+it("keeps one exact capture if the headphone echo setting already matches", (t) => start(t, true, "matching"));
+it("keeps one exact capture on a speaker", (t) => start(t, true, "speaker"));
 it("stops a mismatched input without a fallback capture", (t) => start(t, true, "mismatch"));
 it("does not retry a refused input", (t) => start(t, true, "denied"));
 it("drops a late capture after stop", (t) => start(t, true, "stop"));
@@ -19,6 +21,7 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 	t.mock.method(console, "error", (m: string) => logs.push(m));
 	t.after(() => assert.doesNotMatch(logs.join(" "), /private-device|Headphones|private-group/));
 	const ids: unknown[] = [];
+	const echo: unknown[] = [];
 
 	function install(target: object, key: string, value: unknown) {
 		const original = Object.getOwnPropertyDescriptor(target, key);
@@ -31,9 +34,12 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 	const events: string[] = [];
 	const tracks: Array<{ readyState: string; muted: boolean }> = [];
 	const devices = Object.assign(new EventTarget(), {
-		enumerateDevices: async () => [{ kind: "audiooutput", deviceId: "default", label: "Headphones" }],
+		enumerateDevices: async () => [
+			{ kind: "audiooutput", deviceId: "default", label: scenario === "speaker" ? "Speaker" : "Headphones" },
+		],
 		getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
 			ids.push(audio.deviceId);
+			echo.push(audio.echoCancellation);
 
 			events.push("mic");
 			if (scenario === "denied") throw new Error(secret);
@@ -43,7 +49,11 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 				enabled: true,
 				muted: false,
 				applyConstraints: async () => {},
-				getSettings: () => ({ deviceId, groupId: "private-group" }),
+				getSettings: () => ({
+					deviceId,
+					groupId: "private-group",
+					echoCancellation: scenario === "matching" ? false : undefined,
+				}),
 				stop() {
 					this.readyState = "ended";
 				},
@@ -156,19 +166,20 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 				assert.deepEqual(captured, [undefined]);
 				return;
 			}
-			assert.equal(ids.length, 2);
+			const single = scenario === "matching" || scenario === "speaker";
+			assert.deepEqual(echo, single ? [{ ideal: true }] : [{ ideal: true }, { ideal: false }]);
 			assert.deepEqual(
 				tracks.map((track) => track.readyState),
-				scenario === "rollback" ? ["live", "ended"] : ["ended", "live"],
+				single ? ["live"] : scenario === "rollback" ? ["live", "ended"] : ["ended", "live"],
 			);
-			assert.deepEqual(captured, scenario === "rollback" ? [secret] : [secret, secret]);
+			assert.deepEqual(captured, single || scenario === "rollback" ? [secret] : [secret, secret]);
 			welcome();
 			engine.setMuted(true);
 			devices.enumerateDevices = async () => [];
 			devices.dispatchEvent(new Event("devicechange"));
 			await setImmediate();
 			assert.ok(engine.muted);
-			assert.equal(ids.length, 2);
+			assert.equal(ids.length, single ? 1 : 2);
 			disconnect();
 			engine.stop();
 			assert.deepEqual(phases, ["starting", "active", "reconnecting", "stopping", "stopped"]);
@@ -176,6 +187,7 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 			return;
 		}
 
+		assert.deepEqual(echo, [{ ideal: true }, { ideal: false }]);
 		assert.deepEqual(events, shared ? ["prepare", "mic", "attach", "mic"] : ["mic", "mic"]);
 		assert.deepEqual(
 			tracks.map((t) => t.readyState),

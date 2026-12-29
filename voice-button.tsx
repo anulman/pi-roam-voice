@@ -185,6 +185,7 @@ export function forgetAll(): void {
 }
 
 function startVoice(key: string, engine: VoiceEngine, trusted: boolean) {
+	if (engine.deviceObserver && (!trusted || document.visibilityState !== "visible")) return;
 	remembered.add(key);
 	refused.delete(key);
 	stopOthers(key, engine);

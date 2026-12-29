@@ -1665,6 +1665,13 @@ export class VoiceEngine {
 			const context = this.#micAudioContext;
 			const processor = this.#micProcessor;
 			if (!current() || !context || !processor || wanted === this.#echoCancellation) return;
+			if (this.#inputId) {
+				const actual = this.#micStream?.getAudioTracks()[0]?.getSettings();
+				if (actual?.deviceId === this.#inputId && actual.echoCancellation === wanted) {
+					this.#echoCancellation = wanted;
+					return;
+				}
+			}
 			this.#log(
 				`output ${wanted ? "is a speaker" : "is headphones"}: microphone echo cancellation ${wanted ? "on" : "off"}`,
 			);
