@@ -126,8 +126,6 @@ export const messages = voicePlugin.messages({
 		language: "Language",
 		speed: "Speed",
 		pause: "Pause before sending",
-		mutePrivacy:
-			"When you mute in Voice, the microphone session may stay active and the system mic indicator may stay on. Voice sends no new mic audio. Stop Voice to release the microphone.",
 		pauseHint: "How long you can pause before what you said is sent.",
 		seconds: (value: string) => `${value} s`,
 		times: (value: string) => `${value}×`,
@@ -269,8 +267,6 @@ export const messages = voicePlugin.messages({
 		language: "Sprache",
 		speed: "Tempo",
 		pause: "Pause vor dem Senden",
-		mutePrivacy:
-			"Wenn du in Voice stummschaltest, kann die Mikrofonsitzung aktiv bleiben und das Mikrofonsymbol weiterhin angezeigt werden. Voice sendet kein neues Mikrofon-Audio. Beende Voice, um das Mikrofon freizugeben.",
 		pauseHint: "Wie lange du Pause machen kannst, bevor das Gesagte gesendet wird.",
 		seconds: (value: string) => `${value} s`,
 		times: (value: string) => `${value}×`,
