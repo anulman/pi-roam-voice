@@ -1,3 +1,4 @@
+import {declare} from "./debug-server.ts";
 // Voice mode on the server: the store, the speech server of its own, the Speech service kind (seeded in Global) and what people see of it, the voice
 // room's bridge to the speech service, the routes (samples, the page's voice log, the token drop), and the preferences
 // (the person's voice and pause), and the speech service tools' switches.
@@ -19,6 +20,7 @@ import { serveStore } from "./store.ts";
 const SpeechSwitches = voicePlugin.thingValue(SpeechToolsKind, "switches", switchesValue(SPEECH_SWITCHES));
 
 export default defineFacet((host, self) => {
+	declare(host,self);
 	serveToolSwitches(host, SpeechToolsKind, SPEECH_SWITCHES, SpeechSwitches);
 	serveStore(host);
 	serveOwnSpeech(host);

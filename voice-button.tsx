@@ -454,6 +454,7 @@ function useVoiceEngine({
 			),
 		[session, conversation],
 	);
+	useLayoutEffect(() => engine.diagnostics.attach({ session, conversation }), [engine, session, conversation]);
 	const offer = useRegistry(Output);
 	const source = useHeld(OutputSource, offer ? NO_PARAMS : undefined, ["allowed"]);
 	const connected = useRegistry(PageConnection) === "connected";

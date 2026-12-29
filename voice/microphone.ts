@@ -1,3 +1,4 @@
+import type { DiagnosticSink } from "../diagnostics.ts";
 import { currentPolicy } from "./duplex.ts";
 
 const action = "togglemicrophone" as MediaSessionAction;
@@ -67,7 +68,12 @@ export class HeadsetActivation {
 		this.#pending?.abort();
 		this.#pending = undefined;
 	};
-	pair(track: MediaStreamTrack, lease: AbortSignal | undefined, commit: (valid: () => boolean) => void) {
+	pair(
+		track: MediaStreamTrack,
+		lease: AbortSignal | undefined,
+		commit: (valid: () => boolean) => void,
+		trace?: DiagnosticSink,
+	) {
 		this.cancel();
 		if (lease?.aborted || observers.size !== 1 || !track.enabled || track.readyState !== "live") return;
 		try {
@@ -96,12 +102,14 @@ export class HeadsetActivation {
 			const ready = () => {
 				if (this.#pending !== pending) return;
 				if (!valid() || !available(track)) return this.cancel();
+				trace?.(this.#join ? "voice.activate.rejoin" : "voice.track-ready");
 				this.#join = ready;
 				commit(valid);
 				if (lease) policy = currentPolicy();
 			};
 			if (!valid()) return this.cancel();
 			if (!track.muted) return ready();
+			trace?.("voice.activate.wait-track");
 			track.addEventListener("unmute", ready, { ...options, once: true });
 		} catch {
 			this.cancel();

@@ -31,6 +31,7 @@
 
 import { type Watchable, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { Action, ConversationView } from "@earendil-works/pi-roam/v1/web";
+import { type DiagnosticSink, VoiceDiagnostics } from "../diagnostics.ts";
 import { responses } from "./answers.ts";
 import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.ts";
 import { HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
@@ -223,6 +224,7 @@ export class VoiceEngine {
 	readonly #room: VoiceRoom;
 	readonly #producer: () => boolean;
 	readonly #sendLog: ((batch: LogBatch) => Promise<void>) | undefined;
+	readonly diagnostics = new VoiceDiagnostics();
 	#running = false;
 	#micStream: MediaStream | undefined;
 	readonly #output = new OutputParticipation();
@@ -371,6 +373,9 @@ export class VoiceEngine {
 	#flushing = false;
 	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
+		this.diagnostics.emit(
+			event.type === "pagehide" ? "voice.hide.exit" : document.hidden ? "voice.hide" : "voice.hide.return",
+		);
 		if (event.type === "pagehide") {
 			this.#switch = undefined;
 			this.#headset.cancel();
@@ -448,6 +453,7 @@ export class VoiceEngine {
 	}
 
 	readonly #trackMuted = () => {
+		this.diagnostics.emit("voice.track-alone.signal");
 		const held = this.#retained;
 		if (held) {
 			if (!held.expectMute || !held.valid()) return this.#releaseDuplex();
@@ -462,6 +468,7 @@ export class VoiceEngine {
 	};
 
 	readonly #releaseDuplex = () => {
+		this.diagnostics.emit("voice.release-policy");
 		if (this.#retained) {
 			this.#endRetention();
 			this.#cancelReturn();
@@ -493,12 +500,14 @@ export class VoiceEngine {
 	#cancelReturn() {
 		this.#activation.cancel();
 		if (this.#joining) {
+			this.diagnostics.emit("voice.cancel-return");
 			this.#disconnectInput();
 			this.#update();
 		}
 	}
 
 	readonly #device = (muted: boolean) => {
+		this.diagnostics.emit(muted ? "voice.device-mute" : "voice.activate");
 		if (!this.#running) return;
 		this.#cancelReturn();
 		if (muted) {
@@ -508,26 +517,52 @@ export class VoiceEngine {
 			return;
 		}
 		const track = this.#micStream?.getAudioTracks()[0];
-		if (!this.#deviceMuted || !track || this.#micAudioContext?.state !== "running") return;
+		const trace = this.diagnostics.capture();
+		if (!this.#deviceMuted || !track) {
+			trace("voice.activate.ineligible");
+			return;
+		}
+		if (this.#micAudioContext?.state !== "running") {
+			trace("voice.context-gap.action");
+			return;
+		}
+		if (this.#awaitingOwner || !this.#ready()) trace("voice.transport-gap.action");
 		if ((this.#awaitingOwner || !this.#ready()) && !this.#ownerRoom) return;
 		const lease = this.#output.attached();
-		this.#activation.pair(track, lease, (valid) => {
-			if (
-				!this.#deviceMuted ||
-				!this.#running ||
-				this.#micAudioContext?.state !== "running" ||
-				this.#output.attached() !== lease ||
-				track !== this.#micStream?.getAudioTracks()[0]
-			)
-				return this.#activation.cancel();
-			if (this.#awaitingOwner || !this.#ready()) return;
-			if (lease && !this.#restoreAudio) this.#restoreAudio = this.#headset.take(track);
-			this.#connectInput(
-				() => valid() && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
-			);
-		});
+		this.#activation.pair(
+			track,
+			lease,
+			(valid) => {
+				if (
+					!this.#deviceMuted ||
+					!this.#running ||
+					this.#micAudioContext?.state !== "running" ||
+					this.#output.attached() !== lease ||
+					track !== this.#micStream?.getAudioTracks()[0]
+				) {
+					this.#miss("track", trace);
+					trace("voice.cancel-return.stale");
+					return this.#activation.cancel();
+				}
+				if (this.#awaitingOwner || !this.#ready()) {
+					trace("voice.transport-gap.track");
+					trace("voice.activate.wait-room");
+					return;
+				}
+				if (lease && !this.#restoreAudio) this.#restoreAudio = this.#headset.take(track);
+				this.#connectInput(
+					() => valid() && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
+					trace,
+				);
+			},
+			trace,
+		);
 	};
 
+	#miss(edge: "action" | "track" | "processor", trace = this.diagnostics.capture()) {
+		if (this.#micAudioContext?.state !== "running") trace(`voice.context-gap.${edge}`);
+		if (this.#socket?.readyState !== WebSocket.OPEN) trace(`voice.transport-gap.${edge}`);
+	}
 	#ready() {
 		return this.#running && this.#micAudioContext?.state === "running" && this.#socket?.readyState === WebSocket.OPEN;
 	}
@@ -544,7 +579,7 @@ export class VoiceEngine {
 		this.#micSource = undefined;
 	}
 
-	#connectInput(authorized?: () => boolean) {
+	#connectInput(authorized?: () => boolean, trace = this.diagnostics.capture()) {
 		const context = this.#micAudioContext,
 			stream = this.#micStream;
 		if (!stream || !context) return;
@@ -555,10 +590,14 @@ export class VoiceEngine {
 			const processor = context.createScriptProcessor(1024, 1, 1);
 			this.#micProcessor = processor;
 			this.#joining = !!authorized;
+			if (authorized) trace("voice.admit.joining");
+			let first = true;
+			this.#firstSend = trace;
 			processor.onaudioprocess = (event) => {
 				if (processor !== this.#micProcessor || !this.#running) return;
 				if (authorized) {
 					if (this.#deviceMuted && this.#ownerRoom && this.#socket?.readyState !== WebSocket.OPEN) {
+						trace("voice.transport-gap.processor");
 						this.#disconnectInput();
 						return;
 					}
@@ -568,6 +607,8 @@ export class VoiceEngine {
 						!authorized() ||
 						!available(this.#micStream?.getAudioTracks()[0])
 					) {
+						this.#miss("processor", trace);
+						trace("voice.cancel-return.processor");
 						if (this.#retained) this.#releaseDuplex();
 						else this.#cancelReturn();
 						return;
@@ -579,10 +620,15 @@ export class VoiceEngine {
 					this.#deviceMuted = false;
 					this.#muted = false;
 					this.#log("microphone unmuted");
+					trace("voice.commit");
 					this.#update();
 				}
 				if (this.#muted || processor !== this.#micProcessor || !available(this.#micStream?.getAudioTracks()[0]))
 					return;
+				if (first) {
+					first = false;
+					trace("voice.admit");
+				}
 				const input = event.inputBuffer.getChannelData(0);
 				this.#microphone(input, event.inputBuffer.sampleRate);
 			};
@@ -613,6 +659,7 @@ export class VoiceEngine {
 	 * unfinished utterance.
 	 */
 	setMuted(muted: boolean): void {
+		this.diagnostics.emit(muted ? "voice.manual-mute" : "voice.manual-return");
 		this.#setMuted(muted, false);
 	}
 
@@ -678,6 +725,8 @@ export class VoiceEngine {
 		if (this.#running) return;
 		const capture = ++this.#capture;
 		this.#running = true;
+		const trace = this.diagnostics.capture();
+		trace("voice.start");
 		this.error = undefined;
 		this.audioBlocked = false;
 		this.#muted = false;
@@ -705,6 +754,7 @@ export class VoiceEngine {
 			this.#micStream = micStream;
 			this.#followTrack(micStream);
 			this.#unobserve = observeMicrophone(this.#device);
+			trace(this.#unobserve ? "voice.wire" : "voice.wire.absent");
 			const micAudioContext = new AudioContext();
 			this.#micAudioContext = micAudioContext;
 			if (!this.#muted) this.#connectInput();
@@ -725,6 +775,7 @@ export class VoiceEngine {
 			this.#log(`local STT started: browserRate=${micAudioContext.sampleRate} ${this.#describe(micAudioContext)}`);
 			// A suspended microphone context stops the microphone (its processor no longer runs).
 			micAudioContext.onstatechange = () => {
+				this.diagnostics.emit(isRunning(micAudioContext) ? "voice.mic.running" : "voice.mic.not-running");
 				this.#log(`mic context ${this.#describe(micAudioContext)}`);
 				if (!isRunning(micAudioContext)) {
 					if (this.#retained?.headset) this.#releaseDuplex();
@@ -750,6 +801,7 @@ export class VoiceEngine {
 	stop(): void {
 		this.cancelPreparation();
 		if (!this.#running) return;
+		this.diagnostics.emit("voice.stop");
 		this.#log("stop");
 		this.#running = false;
 		this.#transcripts.clear();
@@ -1027,11 +1079,15 @@ export class VoiceEngine {
 	}
 
 	#open(address: string): void {
+		const trace = this.diagnostics.capture();
+		trace("voice.dial");
 		const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${address}`);
 		socket.binaryType = "arraybuffer";
 		this.#socket = socket;
+		this.#firstSend = trace;
 		socket.onopen = () => {
 			if (this.#socket !== socket) return;
+			trace("voice.open");
 			this.#log("room socket open");
 			this.#update();
 		};
@@ -1045,7 +1101,10 @@ export class VoiceEngine {
 			try {
 				const message = JSON.parse(String(event.data)) as RoomEvent;
 				if (message.type === "welcome") {
-					if (welcomed) return this.#denyReturn();
+					if (welcomed) {
+						this.diagnostics.emit("voice.welcome.duplicate");
+						return this.#denyReturn();
+					}
 					welcomed = true;
 				}
 				this.#onEvent(message);
@@ -1056,15 +1115,24 @@ export class VoiceEngine {
 		socket.onerror = () => {
 			if (this.#socket !== socket) return;
 			console.error("[voice] speech service socket error");
+			this.diagnostics.emit("voice.room.error");
 			this.#log("socket error");
 		};
 		socket.onclose = (event) => {
 			if (this.#socket !== socket || !this.#running) return;
+			this.diagnostics.emit(
+				event.code === UNSET_CODE
+					? "voice.unset"
+					: event.code === 1008
+						? "voice.room-close.policy"
+						: "voice.room-close",
+			);
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
 			this.#socket = undefined;
 			this.#awaitingOwner = true;
 			if (event.code !== 1006 && event.code !== 1011 && event.code !== UNSET_CODE) this.#ownerRoom = undefined;
 			if (this.#ownerRoom && this.#deviceMuted && this.#activation.pending) {
+				this.diagnostics.emit("voice.activate.wait-room");
 				if (this.#joining) this.#disconnectInput();
 			} else {
 				this.#cancelReturn();
@@ -1126,6 +1194,7 @@ export class VoiceEngine {
 
 	#onEvent(event: RoomEvent): void {
 		if (event.type === "welcome") {
+			this.diagnostics.emit("voice.welcome");
 			if (
 				typeof event.room !== "string" ||
 				!event.room ||
@@ -1135,12 +1204,14 @@ export class VoiceEngine {
 				!event.you.connectionId ||
 				!Array.isArray(event.members)
 			) {
+				this.diagnostics.emit("voice.welcome.unverified");
 				this.#denyReturn();
 				return;
 			}
 			const members = new Map<string, RoomMember>();
 			for (const member of event.members) {
 				if (!validMember(member) || members.has(member.id)) {
+					this.diagnostics.emit("voice.welcome.unverified");
 					this.#denyReturn();
 					return;
 				}
@@ -1148,12 +1219,16 @@ export class VoiceEngine {
 			}
 			const self = members.get(event.you.id);
 			if (self?.role !== "owner" || self.connections !== event.you.connections) {
+				this.diagnostics.emit("voice.welcome.unverified");
 				this.#denyReturn();
 				return;
 			}
 			const same = event.room === this.#ownerRoom && event.you.id === this.#me;
 			const returning = this.#awaitingOwner && same;
-			if (this.#ownerRoom && !same) this.#cancelReturn();
+			if (this.#ownerRoom && !same) {
+				this.diagnostics.emit("voice.welcome.unverified");
+				this.#cancelReturn();
+			}
 			this.#ownerRoom = event.room;
 			this.#awaitingOwner = false;
 			this.#log(`welcome: room ${event.room} as ${event.you.id}, ${event.members.length} members`);
@@ -1164,14 +1239,21 @@ export class VoiceEngine {
 			if (this.#producer()) this.#sendConfig();
 			// Joined mid-utterance: its remaining audio follows.
 			if (event.current) this.#onSpeechStart(event.current.id, event.current.sampleRate);
-			if (returning) this.#activation.rejoin();
+			if (returning) {
+				this.diagnostics.emit("voice.welcome.verified");
+				this.#activation.rejoin();
+			}
 		} else if (event.type === "member_joined" || event.type === "member_updated" || event.type === "member_left") {
 			const { member } = event;
 			if (!validMember(member, event.type === "member_left")) {
+				this.diagnostics.emit("voice.room-close.authority");
 				this.#denyReturn();
 				return;
 			}
-			if (member.id === this.#me && (event.type !== "member_updated" || member.role !== "owner")) this.#denyReturn();
+			if (member.id === this.#me && (event.type !== "member_updated" || member.role !== "owner")) {
+				this.diagnostics.emit("voice.room-close.authority");
+				this.#denyReturn();
+			}
 			if (event.type === "member_left") {
 				this.#members.delete(member.id);
 				this.#talking.delete(member.id);
@@ -1264,6 +1346,7 @@ export class VoiceEngine {
 		});
 	}
 
+	#firstSend?: DiagnosticSink;
 	/** pibot's sendMicAudio. */
 	#microphone(input: Float32Array, sampleRate: number): void {
 		// Muted: nothing is sent, and the barge-in detector neither buffers nor listens.
@@ -1294,8 +1377,13 @@ export class VoiceEngine {
 		if (
 			this.#bargeInDetector.isStreaming() ||
 			(Date.now() >= this.#ignoreMicUntil && this.#bargeInDetector.shouldStreamMicNormally(phase))
-		)
+		) {
 			socket.send(pcm as Int16Array<ArrayBuffer>);
+			if (this.#firstSend) {
+				this.#firstSend("voice.send");
+				this.#firstSend = undefined;
+			}
+		}
 	}
 
 	/**
@@ -1308,6 +1396,10 @@ export class VoiceEngine {
 		// The room takes microphone frames of at most 16000 bytes: the second of preroll goes in parts.
 		for (let at = 0; at < preroll.length; at += MAX_MIC_SAMPLES)
 			socket.send(preroll.slice(at, Math.min(preroll.length, at + MAX_MIC_SAMPLES)));
+		if (this.#firstSend && preroll.length) {
+			this.#firstSend("voice.send");
+			this.#firstSend = undefined;
+		}
 		this.#log("barge-in candidate: forwarded mic preroll");
 		this.#update();
 	}
