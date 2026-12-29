@@ -1,3 +1,5 @@
+import { currentPolicy } from "./duplex.ts";
+
 const action = "togglemicrophone" as MediaSessionAction;
 type Observer = (muted: boolean) => void;
 let observers = new Set<Observer>();
@@ -68,13 +70,12 @@ export class HeadsetActivation {
 			const options = { signal: pending.signal };
 			track.addEventListener("mute", this.cancel, options);
 			track.addEventListener("ended", this.cancel, options);
-			const mode = session?.type;
+			const policy = currentPolicy();
 			const valid = () =>
 				this.#pending === pending &&
 				epoch === generation &&
 				navigator.mediaSession === registered &&
-				session === audioSession() &&
-				session?.type === mode &&
+				policy() &&
 				(!session || !("state" in session) || session.state === "active");
 			session?.addEventListener?.(
 				"statechange",

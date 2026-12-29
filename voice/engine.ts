@@ -33,7 +33,7 @@ import { type Watchable, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { Action, ConversationView } from "@earendil-works/pi-roam/v1/web";
 import { responses } from "./answers.ts";
 import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.ts";
-import { requestDuplex } from "./duplex.ts";
+import { keepDuplex, requestDuplex } from "./duplex.ts";
 import { ECHO_TAIL_MS, Interruption } from "./interruption.ts";
 import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
 import { SpeechPlayback } from "./playback.ts";
@@ -317,6 +317,7 @@ export class VoiceEngine {
 			if (this.#running) this.#blockAudio();
 		},
 		onContextState: (context) => {
+			if (this.#retained && !isRunning(context)) this.#releaseDuplex();
 			this.#log(`playback context ${this.#describe(context)}`);
 			if (this.#running && context.state === "running" && this.audioBlocked) {
 				this.audioBlocked = false;
@@ -342,6 +343,7 @@ export class VoiceEngine {
 	#logTimer: ReturnType<typeof setTimeout> | undefined;
 	#flushing = false;
 	readonly #onHide = (event: Event): void => {
+		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex();
 		if (!this.#joining || event.type === "pagehide") this.#cancelReturn();
 		if (document.visibilityState === "hidden") {
 			this.#flush();
@@ -401,7 +403,24 @@ export class VoiceEngine {
 		return this.#running;
 	}
 
+	#retained?: ReturnType<typeof keepDuplex>;
+
+	#endRetention() {
+		this.#retained?.lifetime.abort();
+		this.#retained = undefined;
+	}
+
+	readonly #trackMuted = () => {
+		const held = this.#retained;
+		if (!held?.expectMute || !held.valid()) return this.#releaseDuplex();
+		held.expectMute = false;
+	};
+
 	readonly #releaseDuplex = () => {
+		if (this.#retained) {
+			this.#endRetention();
+			this.#cancelReturn();
+		}
 		this.#restoreAudio?.();
 		this.#restoreAudio = undefined;
 	};
@@ -410,13 +429,13 @@ export class VoiceEngine {
 		const track = stream.getAudioTracks()[0];
 		if (!track || track.readyState !== "live" || track.muted || !track.enabled) this.#releaseDuplex();
 		track?.addEventListener("ended", this.#releaseDuplex);
-		track?.addEventListener("mute", this.#releaseDuplex);
+		track?.addEventListener("mute", this.#trackMuted);
 	}
 
 	#unfollowTrack(): void {
 		const track = this.#micStream?.getAudioTracks()[0];
 		track?.removeEventListener("ended", this.#releaseDuplex);
-		track?.removeEventListener("mute", this.#releaseDuplex);
+		track?.removeEventListener("mute", this.#trackMuted);
 	}
 
 	#cancelReturn() {
@@ -432,8 +451,7 @@ export class VoiceEngine {
 		this.#cancelReturn();
 		if (muted) {
 			if (!this.#muted || this.#deviceMuted) {
-				this.setMuted(true);
-				this.#deviceMuted = true;
+				this.#setMuted(true, true);
 			}
 			return;
 		}
@@ -476,12 +494,17 @@ export class VoiceEngine {
 			processor.onaudioprocess = (event) => {
 				if (processor !== this.#micProcessor || !this.#running) return;
 				if (authorized) {
-					if (!this.#ready() || !authorized() || !available(this.#micStream?.getAudioTracks()[0])) {
-						this.#activation.cancel();
-						this.#disconnectInput();
-						this.#update();
+					if (
+						(this.#retained && !this.#retained.valid()) ||
+						!this.#ready() ||
+						!authorized() ||
+						!available(this.#micStream?.getAudioTracks()[0])
+					) {
+						if (this.#retained) this.#releaseDuplex();
+						else this.#cancelReturn();
 						return;
 					}
+					this.#endRetention();
 					this.#joining = false;
 					authorized = undefined;
 					this.#activation.cancel();
@@ -517,12 +540,20 @@ export class VoiceEngine {
 	 * unfinished utterance.
 	 */
 	setMuted(muted: boolean): void {
+		this.#setMuted(muted, false);
+	}
+
+	#setMuted(muted: boolean, headset: boolean) {
 		if (!this.#running) return;
 		if (muted) {
 			this.#activation.cancel();
-			this.#deviceMuted = false;
+			this.#deviceMuted = headset;
 			this.#disconnectInput();
-			this.#releaseDuplex();
+			this.#endRetention();
+			const track = this.#micStream?.getAudioTracks()[0];
+			if (headset && track && this.#restoreAudio && this.#ready())
+				this.#retained = keepDuplex(this.#restoreAudio, track, this.#releaseDuplex);
+			if (!this.#retained) this.#releaseDuplex();
 			if (this.#muted) {
 				this.#update();
 				return;
@@ -598,7 +629,10 @@ export class VoiceEngine {
 			// A suspended microphone context stops the microphone (its processor no longer runs).
 			micAudioContext.onstatechange = () => {
 				this.#log(`mic context ${this.#describe(micAudioContext)}`);
-				if (!isRunning(micAudioContext)) this.#cancelReturn();
+				if (!isRunning(micAudioContext)) {
+					if (this.#retained) this.#releaseDuplex();
+					else this.#cancelReturn();
+				}
 				this.#checkContext(micAudioContext);
 			};
 			// Where the sound goes (labels are readable once the microphone is allowed), now and on every change.
@@ -869,7 +903,7 @@ export class VoiceEngine {
 			this.#cancelReturn();
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
 			this.#socket = undefined;
-			if (event.code === 1008) this.#releaseDuplex();
+			if (event.code === 1008 || this.#retained) this.#releaseDuplex();
 			this.#userSpeaking = false;
 			this.#forgetUtterances();
 			this.#bargeInDetector.resetStreaming();
