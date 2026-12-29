@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { VoiceEngine } from "../voice/engine.ts";
 
-it("streams the replacement microphone after switching to headphones", async (t) => {
+it("streams the replacement microphone after switching to headphones", (t) => start(t, false));
+it("prepares shared playback in the tap and attaches only after the microphone opens", (t) => start(t, true));
+
+async function start(t: TestContext, shared: boolean) {
 	function install(target: object, key: string, value: unknown) {
 		const original = Object.getOwnPropertyDescriptor(target, key);
 		Object.defineProperty(target, key, { configurable: true, value });
@@ -12,10 +15,12 @@ it("streams the replacement microphone after switching to headphones", async (t)
 			else Reflect.deleteProperty(target, key);
 		});
 	}
+	const events: string[] = [];
 	const tracks: Array<{ readyState: string; muted: boolean }> = [];
 	const devices = Object.assign(new EventTarget(), {
 		enumerateDevices: async () => [{ kind: "audiooutput", deviceId: "default", label: "Headphones" }],
 		getUserMedia: async () => {
+			events.push("mic");
 			const track = Object.assign(new EventTarget(), {
 				readyState: "live",
 				enabled: true,
@@ -31,7 +36,8 @@ it("streams the replacement microphone after switching to headphones", async (t)
 		},
 	});
 	install(navigator, "mediaDevices", devices);
-	const page = new EventTarget();
+	const page = Object.assign(new EventTarget(), { hidden: false, visibilityState: "visible" });
+	install(globalThis, "window", page);
 	install(globalThis, "document", page);
 	install(globalThis, "addEventListener", page.addEventListener.bind(page));
 	install(globalThis, "removeEventListener", page.removeEventListener.bind(page));
@@ -76,9 +82,27 @@ it("streams the replacement microphone after switching to headphones", async (t)
 		() => {},
 		() => false,
 	);
+	if (shared)
+		engine.setOutputParticipant({
+			begin() {
+				events.push("prepare");
+				return {
+					attach() {
+						events.push("attach");
+					},
+					beforeResume: () => true,
+					cancel() {
+						events.push("cancel");
+					},
+				};
+			},
+		});
 	try {
-		await engine.start();
+		const started = engine.start({ duplex: true, trusted: true });
+		assert.deepEqual(events, shared ? ["prepare", "mic"] : ["mic"]);
+		await started;
 		await setImmediate();
+		assert.deepEqual(events, shared ? ["prepare", "mic", "attach", "mic"] : ["mic", "mic"]);
 		assert.deepEqual(
 			tracks.map((t) => t.readyState),
 			["ended", "live"],
@@ -93,4 +117,4 @@ it("streams the replacement microphone after switching to headphones", async (t)
 	} finally {
 		engine.stop();
 	}
-});
+}

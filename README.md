@@ -30,23 +30,38 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 Needs Pi Roam 1.12 or newer. On the Plugins page: **Add plugin**, with this repository's address:
 
 ```text
-https://github.com/badlogic/pi-roam-voice
+https://github.com/anulman/pi-roam-voice
 ```
 
 Or from a terminal on the Pi's machine:
 
 ```sh
-pi-roam plugin install https://github.com/badlogic/pi-roam-voice
+pi-roam plugin install https://github.com/anulman/pi-roam-voice
 ```
 
 That's all. Tap the microphone in a session, accept the voices' licence, and the Pi downloads what it needs and starts
 listening.
 
 The speech server's executable for the Pi's system (6 MB) is part of that download: a file CI built from `speech/` and
-tried on a machine of its kind. It comes from this repository at a commit written in the source (`executables.ts`), and
+tried on a machine of its kind. It comes from upstream `badlogic/pi-roam-voice` at a commit written in the source (`executables.ts`), and
 it runs only when its length and sha256 are the ones written there.
 
 The plugin has no runtime dependencies: Pi Roam, React and Elanor are the running Pi's.
+
+### Optional shared playback
+
+Voice works on its own. To share its playback context with a compatible client, install the reviewed
+[Pi Roam Audio](https://github.com/anulman/pi-roam-audio) commit using this exact address:
+
+```text
+https://github.com/anulman/pi-roam-audio@08963f8d3ea88e81909b859f5b6056f87d2dd1a0
+```
+
+The repository identity alone does not verify a revision. Voice checks the running Git commit and requires
+an explicit commit pin, not a tag, branch or folder. Start Voice in the foreground after setup. The optional
+participant can prepare playback in that tap and attach to the output after the microphone opens. It never
+receives the microphone context. Unmuting does not start playback. This is not a player or a guarantee of
+background playback.
 
 ## The speech server
 
