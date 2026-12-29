@@ -397,6 +397,10 @@ export class VoiceEngine {
 		return this.#muted;
 	}
 
+	/**
+	 * Mutes or unmutes the microphone (voice mode stays on). Muting lets the room finish what it heard of an
+	 * unfinished utterance.
+	 */
 	setMuted(muted: boolean): void {
 		if (muted === this.#muted) return;
 		this.#muted = muted;

@@ -201,6 +201,9 @@ export class Interruption {
 		this.#candidate = undefined;
 	}
 
+	/**
+	 * Forgets the utterances in progress (the room's connection ended); held finals are returned to be sent.
+	 */
 	reset(): { text: string | undefined; stopped: boolean } {
 		this.#candidate = undefined;
 		this.#utterances.length = 0;
