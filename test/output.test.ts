@@ -8,7 +8,7 @@ import { Output, registerOutput, resolveOutput } from "../voice/output-facet.ts"
 import { outputRepository, outputRevision } from "../voice/output-source.ts";
 
 it("only allows the installed playback commit, not another ref at the same repository", () => {
-	const commit = "5a91e5608b56054cc873043d253a0fb05c85fa21";
+	const commit = "1644eedb7ee195ac21fc019a2e28e95ba5581f35";
 	const url = "https://github.com/anulman/pi-roam-audio";
 	const running = { kind: "git", url, ref: { kind: "commit" }, commit } as const;
 	const source: ListedSource = {
@@ -34,7 +34,7 @@ it("only allows the installed playback commit, not another ref at the same repos
 		approvedOutput({ kind: "ready", sources: [{ ...source, ...changes }], updateChecks: null });
 	assert.equal(allowed({}), true);
 	assert.equal(approvedOutput({ kind: "ready", sources: [source, source], updateChecks: null }), false);
-	assert.equal(allowed({ running: { ...running, commit: "cfd117fc63f18bd23b538285d1e76d5dd6405f0b" } }), false);
+	assert.equal(allowed({ running: { ...running, commit: "5a91e5608b56054cc873043d253a0fb05c85fa21" } }), false);
 	assert.equal(allowed({ running: { ...running, commit: "0".repeat(40) } }), false);
 	assert.equal(allowed({ running: { ...running, ref: { kind: "tag", name: "v0.2.0" } } }), false);
 	assert.equal(allowed({ running: { ...running, url: `${url}-other` } }), false);
