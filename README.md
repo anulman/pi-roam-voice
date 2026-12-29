@@ -54,7 +54,7 @@ Voice works on its own. To share playback, install [Audio](https://github.com/an
 first. In **Plugins → Add plugin**, enter:
 
 ```text
-https://github.com/anulman/pi-roam-audio@81a4ef8427c9c405922152e1c96579315067482f
+https://github.com/anulman/pi-roam-audio@95850259a99c7781d462e7d17396674d2409aa19
 ```
 
 Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
@@ -222,3 +222,11 @@ The page's tests (`test/voice-button.test.tsx`) were written for a test helper t
 
 [MIT](LICENSE). The voices, the recognizer and the libraries of its own speech server keep their licences:
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Optional diagnostics
+
+For chat-controlled diagnostics, install [Pi Roam Debug](https://github.com/anulman/pi-roam-debug) using this exact source:
+
+`https://github.com/anulman/pi-roam-debug@7ad8ef781efb3ca99be24cf2b8264eb5d5d4ddc3`
+
+Collection is off by default. Ask the assistant to turn on debug mode, reproduce the issue, then ask it to read the events. The local buffer rolls over after three minutes. Events read into chat may remain in the conversation after collection stops.

@@ -10,7 +10,7 @@ import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { debug, Proof } from "./debug-contract.ts";
 import { diagnosticCodes } from "./diagnostics.ts";
 
-const revision = "369cb45b210664c46fa22b56889a7242c2d759b1";
+const revision = "7ad8ef781efb3ca99be24cf2b8264eb5d5d4ddc3";
 export function declare(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
 	const declarations = debug.registry<object, unknown>("catalog", { version: 1 });
 	self.contribute(declarations, { name: "voice", codes: diagnosticCodes, scoped: true });
