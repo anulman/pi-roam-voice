@@ -71,7 +71,7 @@ export class HeadsetActivation {
 			lease?.addEventListener("abort", this.cancel, options);
 			track.addEventListener("mute", this.cancel, options);
 			track.addEventListener("ended", this.cancel, options);
-			const policy = currentPolicy();
+			let policy = currentPolicy();
 			const valid = () =>
 				this.#pending === pending &&
 				epoch === generation &&
@@ -89,6 +89,7 @@ export class HeadsetActivation {
 				if (this.#pending !== pending) return;
 				if (!valid() || !available(track)) return this.cancel();
 				commit(valid);
+				if (lease) policy = currentPolicy();
 			};
 			if (!valid()) return this.cancel();
 			if (!track.muted) return ready();

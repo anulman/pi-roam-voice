@@ -33,7 +33,8 @@ import { type Watchable, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { Action, ConversationView } from "@earendil-works/pi-roam/v1/web";
 import { responses } from "./answers.ts";
 import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.ts";
-import { keepDuplex, requestDuplex } from "./duplex.ts";
+import { HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
+import { DuplexTransition } from "./duplex-transition.ts";
 import { ECHO_TAIL_MS, Interruption } from "./interruption.ts";
 import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
 import { type OutputParticipant, OutputParticipation } from "./output.ts";
@@ -330,7 +331,7 @@ export class VoiceEngine {
 			if (this.#running) this.#blockAudio();
 		},
 		onContextState: (context) => {
-			if (this.#retained && !isRunning(context)) this.#releaseDuplex();
+			if (this.#retained?.headset && !isRunning(context)) this.#releaseDuplex();
 			this.#log(`playback context ${this.#describe(context)}`);
 			if (this.#running && context.state === "running" && this.audioBlocked) {
 				this.audioBlocked = false;
@@ -355,7 +356,14 @@ export class VoiceEngine {
 	#dropped = 0;
 	#logTimer: ReturnType<typeof setTimeout> | undefined;
 	#flushing = false;
+	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
+		if (event.type === "pagehide") {
+			this.#switch = undefined;
+			this.#headset.cancel();
+		} else if (document.hidden && (!this.#switch || this.#switch.returned))
+			this.#switch = { start: Date.now(), returned: false };
+		this.#transition.hidden(event.type !== "pagehide" && document.hidden);
 		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex();
 		if (!this.#joining || event.type === "pagehide") this.#cancelReturn();
 		if (document.visibilityState === "hidden") {
@@ -365,6 +373,7 @@ export class VoiceEngine {
 		// Back (the screen unlocked, the app in front again): the wake lock was let go while hidden, and the audio
 		// may have been suspended.
 		if (!this.#running) return;
+		if (this.#switch) this.#switch.returned = true;
 		this.#log("page visible again");
 		void this.#lockScreen();
 		this.#checkContext(this.#micAudioContext);
@@ -416,6 +425,8 @@ export class VoiceEngine {
 		return this.#running;
 	}
 
+	readonly #headset = new HeadsetDuplex();
+	readonly #transition = new DuplexTransition(() => this.#restorePolicy());
 	#retained?: ReturnType<typeof keepDuplex>;
 
 	#endRetention() {
@@ -425,8 +436,16 @@ export class VoiceEngine {
 
 	readonly #trackMuted = () => {
 		const held = this.#retained;
-		if (!held?.expectMute || !held.valid()) return this.#releaseDuplex();
-		held.expectMute = false;
+		if (held) {
+			if (!held.expectMute || !held.valid()) return this.#releaseDuplex();
+			held.expectMute = false;
+			return;
+		}
+		if (!this.#restoreAudio) return;
+		const track = this.#micStream?.getAudioTracks()[0],
+			lease = this.#output.attached();
+		if (lease) this.#headset.mute(track, this.#restoreAudio, lease, false);
+		this.#transition.muted(track, lease);
 	};
 
 	readonly #releaseDuplex = () => {
@@ -434,9 +453,14 @@ export class VoiceEngine {
 			this.#endRetention();
 			this.#cancelReturn();
 		}
+		this.#headset.cancel();
+		this.#restorePolicy();
+	};
+	#restorePolicy() {
+		this.#transition.clear();
 		this.#restoreAudio?.();
 		this.#restoreAudio = undefined;
-	};
+	}
 
 	#followTrack(stream: MediaStream): void {
 		const track = stream.getAudioTracks()[0];
@@ -446,6 +470,8 @@ export class VoiceEngine {
 	}
 
 	#unfollowTrack(): void {
+		this.#headset.cancel();
+		this.#transition.hidden(false);
 		const track = this.#micStream?.getAudioTracks()[0];
 		track?.removeEventListener("ended", this.#releaseDuplex);
 		track?.removeEventListener("mute", this.#trackMuted);
@@ -474,6 +500,7 @@ export class VoiceEngine {
 		this.#activation.pair(track, lease, (valid) => {
 			if (!this.#ready() || !this.#deviceMuted || track !== this.#micStream?.getAudioTracks()[0])
 				return this.#activation.cancel();
+			if (lease && !this.#restoreAudio) this.#restoreAudio = this.#headset.take(track);
 			this.#connectInput(
 				() => valid() && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
 			);
@@ -572,9 +599,16 @@ export class VoiceEngine {
 			this.#disconnectInput();
 			this.#endRetention();
 			const track = this.#micStream?.getAudioTracks()[0];
-			if (headset && track && this.#restoreAudio && this.#ready())
-				this.#retained = keepDuplex(this.#restoreAudio, track, this.#releaseDuplex, this.#output.attached());
-			if (!this.#retained) this.#releaseDuplex();
+			const lease = this.#output.attached();
+			if (track && this.#restoreAudio && this.#ready())
+				this.#retained = keepDuplex(this.#restoreAudio, track, this.#releaseDuplex, lease, headset);
+			if (!this.#retained && !this.#headset.playing) {
+				if (headset && lease && this.#ready()) {
+					this.#headset.mute(track, this.#restoreAudio, lease, true);
+					this.#headset.playback();
+					this.#restorePolicy();
+				} else this.#releaseDuplex();
+			}
 			if (this.#muted) {
 				this.#update();
 				return;
@@ -596,6 +630,7 @@ export class VoiceEngine {
 				return;
 			}
 			if (!this.#ready()) return;
+			this.#headset.cancel();
 			if (!document.hidden && !this.#restoreAudio) this.#restoreAudio = requestDuplex();
 			this.#activation.cancel();
 			const lease = this.#output.attached();
@@ -655,13 +690,19 @@ export class VoiceEngine {
 			// audio waits for the next tap (`audioBlocked`).
 			this.#playback.unlock();
 			const output = this.#playback.existingContext;
-			if (output) this.#output.attach(output);
+			if (output)
+				this.#output.attach(output, () =>
+					this.#running && capture === this.#capture && this.muted && this.#playback.existingContext === output
+						? this.#headset.playbackSignal
+						: undefined,
+				);
+
 			this.#log(`local STT started: browserRate=${micAudioContext.sampleRate} ${this.#describe(micAudioContext)}`);
 			// A suspended microphone context stops the microphone (its processor no longer runs).
 			micAudioContext.onstatechange = () => {
 				this.#log(`mic context ${this.#describe(micAudioContext)}`);
 				if (!isRunning(micAudioContext)) {
-					if (this.#retained) this.#releaseDuplex();
+					if (this.#retained?.headset) this.#releaseDuplex();
 					else this.#cancelReturn();
 				}
 				this.#checkContext(micAudioContext);
@@ -759,6 +800,7 @@ export class VoiceEngine {
 	}
 
 	#release(): void {
+		this.#switch = undefined;
 		this.#output.cancel();
 		this.#unfollowTrack();
 		this.#releaseDuplex();
@@ -864,15 +906,26 @@ export class VoiceEngine {
 			return;
 		}
 		if (context === this.#micAudioContext && this.#muted) return;
+		const pending = this.#switch?.returned ? undefined : this.#switch;
 		void this.#resume(context).then((running) => {
-			if (!running && this.#running) this.#blockAudio();
+			if (
+				!running &&
+				this.#running &&
+				!isRunning(context) &&
+				((context === this.#micAudioContext && !this.#muted) || context === this.#playback.existingContext)
+			)
+				this.#blockAudio(context, pending !== undefined && pending === this.#switch);
 		});
 	}
 
 	/** Whether `context` runs, resuming it if it can (without a gesture `resume()` may stay pending). */
 	async #resume(context: AudioContext): Promise<boolean> {
 		if (isRunning(context)) return true;
-		if (context === this.#playback.existingContext && !this.#output.beforeResume(false)) return isRunning(context);
+		if (context === this.#playback.existingContext && !this.#output.beforeResume(false)) {
+			if (!this.#switch?.returned && this.#canWait())
+				await new Promise<void>((resolve) => setTimeout(resolve, RESUME_WAIT_MS));
+			return isRunning(context);
+		}
 		const started = performance.now();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
@@ -886,10 +939,41 @@ export class VoiceEngine {
 		return isRunning(context);
 	}
 
-	/** Audio cannot play (or the microphone not run): what is queued is dropped rather than waited for. */
-	#blockAudio(): void {
+	#canWait(): boolean {
+		if (
+			!this.#output.attached() ||
+			(!this.#restoreAudio && !this.#headset.playing) ||
+			!this.#playback.speaking ||
+			!this.#switch
+		)
+			return false;
+		const elapsed = Date.now() - this.#switch.start;
+		try {
+			const session = (navigator as Navigator & { audioSession?: { type: string; state: string } }).audioSession;
+			return (
+				elapsed >= 0 &&
+				elapsed < 12000 &&
+				(session?.type === "play-and-record" || this.#headset.playing) &&
+				session?.state === "active" &&
+				navigator.mediaSession?.playbackState !== "paused"
+			);
+		} catch {
+			return false;
+		}
+	}
+	/** Audio cannot play (or the microphone not run): a playing answer may survive a brief switch. */
+	#blockAudio(context?: AudioContext, switching = false): void {
 		this.#log("audio blocked");
-		this.#cancelSpeech("audio blocked");
+		const output = this.#playback.existingContext;
+		if (
+			!switching ||
+			!context ||
+			context !== this.#micAudioContext ||
+			!output ||
+			!isRunning(output) ||
+			!this.#canWait()
+		)
+			this.#cancelSpeech("audio blocked");
 		this.audioBlocked = true;
 		this.#report("Audio is blocked: tap anywhere", true);
 	}
@@ -939,6 +1023,7 @@ export class VoiceEngine {
 		socket.onclose = (event) => {
 			if (this.#socket !== socket || !this.#running) return;
 			this.#cancelReturn();
+			this.#headset.cancel();
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
 			this.#socket = undefined;
 			if (event.code === 1008 || this.#retained) this.#releaseDuplex();
