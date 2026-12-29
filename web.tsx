@@ -1,4 +1,4 @@
-import {inspect} from "./debug-web.ts";
+import { inspect } from "./debug-web.ts";
 // Voice mode on the page: the microphone beside Send in every session's composer and its line under the composer, the
 // Voice section of the person's own settings, the Speech service's look and Settings part, the speech service tools'
 // switches, and the texts.
@@ -18,7 +18,7 @@ import { contributeVoiceActivity, VoiceButton, VoiceStatus } from "./voice-butto
 import { VoiceSection } from "./voice-settings.tsx";
 
 export default defineFacet((host, self) => {
-	inspect(host,self);
+	inspect(host, self);
 	contributeVoiceActivity(host);
 	registerOutput(host, self);
 	composerPart(self, { slot: "controls", part: voicePlugin.id("mic"), component: VoiceButton });
