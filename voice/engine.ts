@@ -157,6 +157,16 @@ const LOG_BUFFER = 500;
 /** How many answer keys `#skip` and `#silenced` keep: older answers are below the baseline or done anyway. */
 const KEPT_ANSWERS = 200;
 
+function validMember(member: RoomMember, leaving = false) {
+	return (
+		typeof member?.id === "string" &&
+		!!member.id &&
+		(member.role === "owner" || member.role === "guest") &&
+		Number.isSafeInteger(member.connections) &&
+		(leaving ? member.connections >= 0 : member.connections > 0)
+	);
+}
+
 /** Adds `key` to `set`, dropping the oldest beyond KEPT_ANSWERS (a Set keeps insertion order). */
 function remember(set: Set<string>, key: string): void {
 	set.delete(key);
@@ -299,7 +309,7 @@ export class VoiceEngine {
 	/** The next sentence number per answer (the owner's utterance IDs). */
 	readonly #sentenceIndex = new Map<string, number>();
 	/** The room's people, and who of them is talking now. */
-	readonly #members = new Map<string, RoomMember>();
+	#members = new Map<string, RoomMember>();
 	readonly #talking = new Set<string>();
 	#me: string | undefined;
 	#ownerRoom?: string;
@@ -1102,34 +1112,48 @@ export class VoiceEngine {
 		return dash > 0 && this.#silenced.has(id.slice(0, dash));
 	}
 
+	#denyReturn() {
+		this.#ownerRoom = undefined;
+		this.#awaitingOwner = true;
+		this.#cancelReturn();
+	}
+
 	#onEvent(event: RoomEvent): void {
 		if (event.type === "welcome") {
-			const self = Array.isArray(event.members)
-				? event.members.filter((member) => member?.id === event.you?.id)
-				: [];
-			const owner =
-				typeof event.room === "string" &&
-				!!event.room &&
-				typeof event.you?.id === "string" &&
-				!!event.you.id &&
-				typeof event.you.connectionId === "string" &&
-				!!event.you.connectionId &&
-				event.you.role === "owner" &&
-				self.length === 1 &&
-				self[0]?.role === "owner" &&
-				self[0].connections === event.you.connections &&
-				Number.isSafeInteger(event.you.connections) &&
-				event.you.connections > 0;
-			const same = owner && event.room === this.#ownerRoom && event.you.id === this.#me;
+			if (
+				typeof event.room !== "string" ||
+				!event.room ||
+				!validMember(event.you) ||
+				event.you.role !== "owner" ||
+				typeof event.you.connectionId !== "string" ||
+				!event.you.connectionId ||
+				!Array.isArray(event.members)
+			) {
+				this.#denyReturn();
+				return;
+			}
+			const members = new Map<string, RoomMember>();
+			for (const member of event.members) {
+				if (!validMember(member) || members.has(member.id)) {
+					this.#denyReturn();
+					return;
+				}
+				members.set(member.id, member);
+			}
+			const self = members.get(event.you.id);
+			if (self?.role !== "owner" || self.connections !== event.you.connections) {
+				this.#denyReturn();
+				return;
+			}
+			const same = event.room === this.#ownerRoom && event.you.id === this.#me;
 			const returning = this.#awaitingOwner && same;
-			if (!owner || (this.#ownerRoom && !same)) this.#cancelReturn();
-			this.#ownerRoom = owner ? event.room : undefined;
-			this.#awaitingOwner = !owner;
+			if (this.#ownerRoom && !same) this.#cancelReturn();
+			this.#ownerRoom = event.room;
+			this.#awaitingOwner = false;
 			this.#log(`welcome: room ${event.room} as ${event.you.id}, ${event.members.length} members`);
 			this.#clearError();
 			this.#me = event.you.id;
-			this.#members.clear();
-			for (const member of event.members) this.#members.set(member.id, member);
+			this.#members = members;
 			this.#sendPause();
 			if (this.#producer()) this.#sendConfig();
 			// Joined mid-utterance: its remaining audio follows.
@@ -1137,17 +1161,11 @@ export class VoiceEngine {
 			if (returning) this.#activation.rejoin();
 		} else if (event.type === "member_joined" || event.type === "member_updated" || event.type === "member_left") {
 			const { member } = event;
-			if (
-				member.id === this.#me &&
-				(event.type !== "member_updated" ||
-					member.role !== "owner" ||
-					!Number.isSafeInteger(member.connections) ||
-					member.connections < 1)
-			) {
-				this.#ownerRoom = undefined;
-				this.#awaitingOwner = true;
-				this.#cancelReturn();
+			if (!validMember(member, event.type === "member_left")) {
+				this.#denyReturn();
+				return;
 			}
+			if (member.id === this.#me && (event.type !== "member_updated" || member.role !== "owner")) this.#denyReturn();
 			if (event.type === "member_left") {
 				this.#members.delete(member.id);
 				this.#talking.delete(member.id);
