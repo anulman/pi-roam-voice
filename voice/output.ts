@@ -1,6 +1,7 @@
+import type { ProviderDevices } from "./devices.ts";
 import { requestDuplex } from "./duplex.ts";
 
-export type OutputParticipant = { begin(): OutputLease | undefined };
+export type OutputParticipant = { devices?: ProviderDevices; begin(): OutputLease | undefined };
 export type OutputLease = {
 	attach(context: AudioContext, mutedPlayback?: () => AbortSignal | undefined): void;
 	attached?(): AbortSignal | undefined;

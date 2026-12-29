@@ -6,7 +6,20 @@ import { VoiceEngine } from "../voice/engine.ts";
 it("streams the replacement microphone after switching to headphones", (t) => start(t, false));
 it("prepares shared playback in the tap and attaches only after the microphone opens", (t) => start(t, true));
 
-async function start(t: TestContext, shared: boolean) {
+it("keeps the exact input through post-grant headphone adjustment and ignores device changes while muted", (t) =>
+	start(t, true, "exact"));
+it("stops a mismatched input without a fallback capture", (t) => start(t, true, "mismatch"));
+it("does not retry a refused input", (t) => start(t, true, "denied"));
+it("drops a late capture after stop", (t) => start(t, true, "stop"));
+it("preserves the old exact input if the echo replacement mismatches", (t) => start(t, true, "rollback"));
+async function start(t: TestContext, shared: boolean, scenario?: string) {
+	const secret = "private-device";
+	const logs: string[] = [];
+	t.mock.method(console, "debug", (m: string) => logs.push(m));
+	t.mock.method(console, "error", (m: string) => logs.push(m));
+	t.after(() => assert.doesNotMatch(logs.join(" "), /private-device|Headphones|private-group/));
+	const ids: unknown[] = [];
+
 	function install(target: object, key: string, value: unknown) {
 		const original = Object.getOwnPropertyDescriptor(target, key);
 		Object.defineProperty(target, key, { configurable: true, value });
@@ -19,14 +32,18 @@ async function start(t: TestContext, shared: boolean) {
 	const tracks: Array<{ readyState: string; muted: boolean }> = [];
 	const devices = Object.assign(new EventTarget(), {
 		enumerateDevices: async () => [{ kind: "audiooutput", deviceId: "default", label: "Headphones" }],
-		getUserMedia: async () => {
+		getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+			ids.push(audio.deviceId);
+
 			events.push("mic");
+			if (scenario === "denied") throw new Error(secret);
+			const deviceId = scenario === "mismatch" || (scenario === "rollback" && ids.length > 1) ? "other" : secret;
 			const track = Object.assign(new EventTarget(), {
 				readyState: "live",
 				enabled: true,
 				muted: false,
 				applyConstraints: async () => {},
-				getSettings: () => ({}),
+				getSettings: () => ({ deviceId, groupId: "private-group" }),
 				stop() {
 					this.readyState = "ended";
 				},
@@ -63,11 +80,21 @@ async function start(t: TestContext, shared: boolean) {
 		},
 	);
 	let frames = 0;
+	let welcome = () => {};
+	let disconnect = () => {};
 	install(
 		globalThis,
 		"WebSocket",
 		class {
 			static OPEN = 1;
+			onmessage?: (event: { data: string }) => void;
+			onclose?: (event: { code: number; reason: string }) => void;
+			constructor() {
+				const me = { id: "test", connections: 1, role: "owner", connectionId: "connection" };
+				welcome = () =>
+					this.onmessage?.({ data: JSON.stringify({ type: "welcome", room: "room", you: me, members: [me] }) });
+				disconnect = () => this.onclose?.({ code: 1006, reason: "" });
+			}
 			readyState = 1;
 			send(data: unknown) {
 				if (data instanceof Int16Array) frames++;
@@ -82,6 +109,16 @@ async function start(t: TestContext, shared: boolean) {
 		() => {},
 		() => false,
 	);
+	const phases: string[] = [];
+	const captured: (string | undefined)[] = [];
+	if (scenario) {
+		engine.selectedInput = secret;
+		engine.deviceObserver = {
+			refresh: () => events.push("refresh"),
+			captured: (id) => captured.push(id),
+			changed: () => phases.push(engine.devicePhase),
+		};
+	}
 	if (shared)
 		engine.setOutputParticipant({
 			begin() {
@@ -99,9 +136,46 @@ async function start(t: TestContext, shared: boolean) {
 		});
 	try {
 		const started = engine.start({ duplex: true, trusted: true });
-		assert.deepEqual(events, shared ? ["prepare", "mic"] : ["mic"]);
+		if (scenario) {
+			assert.deepEqual(events, ["prepare", "refresh", "mic"]);
+			await engine.start();
+			if (scenario === "stop") engine.stop();
+		} else assert.deepEqual(events, shared ? ["prepare", "mic"] : ["mic"]);
 		await started;
 		await setImmediate();
+		assert.deepEqual(
+			ids,
+			ids.map(() => (scenario ? { exact: secret } : undefined)),
+		);
+		if (scenario) {
+			if (["mismatch", "denied", "stop"].includes(scenario)) {
+				assert.equal(ids.length, 1);
+				assert.equal(engine.running, false);
+				assert.deepEqual(phases, ["starting", "stopping", "stopped"]);
+				assert.ok(tracks.every((track) => track.readyState === "ended"));
+				assert.deepEqual(captured, [undefined]);
+				return;
+			}
+			assert.equal(ids.length, 2);
+			assert.deepEqual(
+				tracks.map((track) => track.readyState),
+				scenario === "rollback" ? ["live", "ended"] : ["ended", "live"],
+			);
+			assert.deepEqual(captured, scenario === "rollback" ? [secret] : [secret, secret]);
+			welcome();
+			engine.setMuted(true);
+			devices.enumerateDevices = async () => [];
+			devices.dispatchEvent(new Event("devicechange"));
+			await setImmediate();
+			assert.ok(engine.muted);
+			assert.equal(ids.length, 2);
+			disconnect();
+			engine.stop();
+			assert.deepEqual(phases, ["starting", "active", "reconnecting", "stopping", "stopped"]);
+			assert.equal(captured.at(-1), undefined);
+			return;
+		}
+
 		assert.deepEqual(events, shared ? ["prepare", "mic", "attach", "mic"] : ["mic", "mic"]);
 		assert.deepEqual(
 			tracks.map((t) => t.readyState),

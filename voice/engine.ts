@@ -34,6 +34,7 @@ import type { Action, ConversationView } from "@earendil-works/pi-roam/v1/web";
 import { type DiagnosticSink, VoiceDiagnostics } from "../diagnostics.ts";
 import { responses } from "./answers.ts";
 import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.ts";
+import type { DevicePhase } from "./devices.ts";
 import { HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
 import { DuplexTransition } from "./duplex-transition.ts";
 import { ECHO_TAIL_MS, Interruption } from "./interruption.ts";
@@ -192,7 +193,7 @@ export function microphoneError(error: unknown): string {
 	if (name === "NotReadableError") return "The microphone is in use by another app";
 	if (typeof navigator !== "undefined" && navigator.mediaDevices === undefined)
 		return "The microphone needs the page over https";
-	return messageOf(error);
+	return "The microphone could not start. Check the selected input and try again.";
 }
 
 /** What was there when voice mode started (never read): answers up to this entry, and the one streaming then. */
@@ -227,6 +228,21 @@ export class VoiceEngine {
 	readonly diagnostics = new VoiceDiagnostics();
 	#running = false;
 	#micStream: MediaStream | undefined;
+	selectedInput = "";
+	#inputId?: string;
+	#devicePhase: DevicePhase = "stopped";
+	get devicePhase() {
+		return this.#devicePhase;
+	}
+	get capturedInput() {
+		return this.#micStream?.getAudioTracks()[0]?.getSettings()?.deviceId;
+	}
+	deviceObserver?: { refresh(): void; changed(): void; captured(id?: string): void };
+	#phaseChanged(phase: DevicePhase) {
+		if (this.#devicePhase === phase) return;
+		this.#devicePhase = phase;
+		this.deviceObserver?.changed();
+	}
 	readonly #output = new OutputParticipation();
 	setOutputParticipant(participant: OutputParticipant | undefined) {
 		this.#output.set(participant);
@@ -363,7 +379,6 @@ export class VoiceEngine {
 		onChange: () => this.#update(),
 	});
 	readonly #onDevices = (): void => {
-		void this.#logDevices();
 		this.#followOutput();
 	};
 	readonly #client = Math.random().toString(36).slice(2, 8);
@@ -721,10 +736,12 @@ export class VoiceEngine {
 	}
 
 	/** Starts listening; call from a user gesture (microphone permission, audio playback). */
-	async start({ duplex = false, trusted = false } = {}): Promise<void> {
-		if (this.#running) return;
+	async start({ duplex = false, trusted = false, inputId = this.selectedInput } = {}): Promise<void> {
+		if (this.#devicePhase !== "stopped") return;
+		this.#inputId = inputId || undefined;
 		const capture = ++this.#capture;
 		this.#running = true;
+		this.#phaseChanged("starting");
 		const trace = this.diagnostics.capture();
 		trace("voice.start");
 		this.error = undefined;
@@ -743,6 +760,7 @@ export class VoiceEngine {
 				this.#output.cancel();
 				this.#restoreAudio = requestDuplex();
 				this.#output.begin(trusted);
+				this.deviceObserver?.refresh();
 			} else this.#restoreAudio = this.#output.takeDuplex();
 			// pibot's startRecognition, with the echo canceller; headphones turn it off right after (`#followOutput`).
 			this.#echoCancellation = true;
@@ -753,6 +771,7 @@ export class VoiceEngine {
 			}
 			this.#micStream = micStream;
 			this.#followTrack(micStream);
+			this.deviceObserver?.captured(this.capturedInput);
 			this.#unobserve = observeMicrophone(this.#device);
 			trace(this.#unobserve ? "voice.wire" : "voice.wire.absent");
 			const micAudioContext = new AudioContext();
@@ -772,11 +791,11 @@ export class VoiceEngine {
 						: undefined,
 				);
 
-			this.#log(`local STT started: browserRate=${micAudioContext.sampleRate} ${this.#describe(micAudioContext)}`);
+			this.#log(`local STT started: ${micAudioContext.state}`);
 			// A suspended microphone context stops the microphone (its processor no longer runs).
 			micAudioContext.onstatechange = () => {
 				this.diagnostics.emit(isRunning(micAudioContext) ? "voice.mic.running" : "voice.mic.not-running");
-				this.#log(`mic context ${this.#describe(micAudioContext)}`);
+				this.#log(`mic context ${micAudioContext.state}`);
 				if (!isRunning(micAudioContext)) {
 					if (this.#retained?.headset) this.#releaseDuplex();
 					else this.#cancelReturn();
@@ -784,7 +803,6 @@ export class VoiceEngine {
 				this.#checkContext(micAudioContext);
 			};
 			// Where the sound goes (labels are readable once the microphone is allowed), now and on every change.
-			void this.#logDevices();
 			this.#followOutput();
 			navigator.mediaDevices.addEventListener("devicechange", this.#onDevices);
 			await this.#lockScreen();
@@ -877,6 +895,7 @@ export class VoiceEngine {
 	}
 
 	#release(): void {
+		this.#phaseChanged("stopping");
 		this.#switch = undefined;
 		this.#output.cancel();
 		this.#unfollowTrack();
@@ -901,6 +920,8 @@ export class VoiceEngine {
 		this.#disconnectInput();
 		for (const track of this.#micStream?.getTracks() ?? []) track.stop();
 		this.#micStream = undefined;
+		this.#inputId = undefined;
+		this.deviceObserver?.captured();
 		if (this.#micAudioContext) this.#micAudioContext.onstatechange = null;
 		void this.#micAudioContext?.close().catch(() => {});
 		this.#micAudioContext = undefined;
@@ -923,6 +944,7 @@ export class VoiceEngine {
 		removeEventListener("pagehide", this.#onHide);
 		document.removeEventListener("visibilitychange", this.#onHide);
 		navigator.mediaDevices?.removeEventListener("devicechange", this.#onDevices);
+		this.#phaseChanged("stopped");
 	}
 
 	/** Keeps the screen on while voice mode runs (where the browser can): a locked phone stops the microphone. */
@@ -1072,6 +1094,7 @@ export class VoiceEngine {
 			},
 			(error: unknown) => {
 				if (!this.#running || capture !== this.#capture) return;
+				this.#phaseChanged("reconnecting");
 				this.#report(`Voice room unavailable: ${messageOf(error)}; trying again`, true);
 				this.#reconnect = setTimeout(() => this.#running && this.#connect(), 2000);
 			},
@@ -1129,6 +1152,7 @@ export class VoiceEngine {
 			);
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
 			this.#socket = undefined;
+			this.#phaseChanged("reconnecting");
 			this.#awaitingOwner = true;
 			if (event.code !== 1006 && event.code !== 1011 && event.code !== UNSET_CODE) this.#ownerRoom = undefined;
 			if (this.#ownerRoom && this.#deviceMuted && this.#activation.pending) {
@@ -1230,6 +1254,7 @@ export class VoiceEngine {
 				this.#cancelReturn();
 			}
 			this.#ownerRoom = event.room;
+			this.#phaseChanged("active");
 			this.#awaitingOwner = false;
 			this.#log(`welcome: room ${event.room} as ${event.you.id}, ${event.members.length} members`);
 			this.#clearError();
@@ -1596,19 +1621,22 @@ export class VoiceEngine {
 		else this.#playback.cancelSpeech(reason);
 	}
 
-	/** The microphone with pibot's constraints and the echo canceller as given; its settings go to the log. */
 	async #openMicrophone(echoCancellation: boolean): Promise<MediaStream> {
+		const id = this.#inputId;
 		const constraints = micAudioConstraints(echoCancellation);
+		if (id) constraints.deviceId = { exact: id };
 		const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
-		const [audioTrack] = stream.getAudioTracks();
-		await audioTrack?.applyConstraints(constraints).catch((error: unknown) => {
-			this.#log(`mic constraint apply failed: ${messageOf(error)}`);
-		});
-		const settings = audioTrack?.getSettings();
-		if (settings) this.#log(`mic settings: ${JSON.stringify(settings)}`);
-		return stream;
+		try {
+			const [track] = stream.getAudioTracks();
+			await track?.applyConstraints(constraints).catch(() => this.#log("mic constraint apply failed"));
+			if (id && track?.getSettings().deviceId !== id)
+				throw new DOMException("Selected input unavailable", "OverconstrainedError");
+			return stream;
+		} catch (error) {
+			for (const track of stream.getTracks()) track.stop();
+			throw error;
+		}
 	}
-
 	/** Whether the default output wants the echo canceller (see `echoCancellationFor`); on when it cannot tell. */
 	async #echoCancellationWanted(): Promise<boolean> {
 		try {
@@ -1643,8 +1671,8 @@ export class VoiceEngine {
 			let stream: MediaStream;
 			try {
 				stream = await this.#openMicrophone(wanted);
-			} catch (error) {
-				this.#log(`microphone reopen failed: ${messageOf(error)}`);
+			} catch {
+				this.#log("microphone reopen failed");
 				return;
 			}
 			if (!current() || this.#micAudioContext !== context || this.#micProcessor !== processor) {
@@ -1659,6 +1687,7 @@ export class VoiceEngine {
 			this.#micSource = source;
 			this.#micStream = stream;
 			this.#followTrack(stream);
+			this.deviceObserver?.captured(this.capturedInput);
 			this.#echoCancellation = wanted;
 		});
 	}
@@ -1685,31 +1714,6 @@ export class VoiceEngine {
 			this.#log(
 				`mic levels ${levels.playing ? "while the agent speaks" : "while listening"} (echo cancellation ${this.#echoCancellation ? "on" : "off"}): ${levels.frames} frames, rms peak ${digits(levels.peakRms)} mean ${digits(levels.meanRms)}, floor ${digits(levels.floor)}, level ${digits(levels.level)}, peak/floor ${(levels.peakRms / Math.max(levels.floor, 1e-6)).toFixed(1)}${residual}, ${levels.candidates} over both`,
 			);
-		}
-	}
-
-	/** The audio devices by label (never their IDs), and the output the playback context uses where the browser says. */
-	async #logDevices(): Promise<void> {
-		try {
-			const devices = await navigator.mediaDevices.enumerateDevices();
-			const labels = (kind: MediaDeviceKind) =>
-				devices
-					.filter((device) => device.kind === kind)
-					.map((device) => device.label || "(no label)")
-					.join(" | ") || "none listed";
-			const context = this.#playback.existingContext as (AudioContext & { sinkId?: unknown }) | undefined;
-			const sink = !context
-				? "no playback context yet"
-				: !("sinkId" in context)
-					? "sinkId not exposed"
-					: context.sinkId === ""
-						? "sinkId default"
-						: typeof context.sinkId === "string"
-							? "sinkId chosen device"
-							: "sinkId none";
-			this.#log(`devices: outputs ${labels("audiooutput")}; inputs ${labels("audioinput")}; ${sink}`);
-		} catch (error) {
-			this.#log(`devices unknown: ${messageOf(error)}`);
 		}
 	}
 

@@ -184,6 +184,13 @@ export function forgetAll(): void {
 	refused.clear();
 }
 
+function startVoice(key: string, engine: VoiceEngine, trusted: boolean) {
+	remembered.add(key);
+	refused.delete(key);
+	stopOthers(key, engine);
+	void engine.start({ duplex: true, trusted });
+}
+
 /** The setup's sheet. */
 const SETUP = "voice-setup";
 
@@ -303,10 +310,7 @@ function VoiceControl({
 			remembered.delete(key);
 			engine.stop();
 		} else {
-			remembered.add(key);
-			refused.delete(key);
-			stopOthers(key, engine);
-			void engine.start({ duplex: true, trusted });
+			startVoice(key, engine, trusted);
 		}
 	};
 	const phase = engine.phase;
@@ -465,6 +469,52 @@ function useVoiceEngine({
 		return () => engine.setOutputParticipant(undefined);
 	}, [engine, output]);
 	const key = `${session}#${conversation}`;
+	const devices = output?.devices;
+	const authorized = ready && feed?.can.send !== undefined && mode !== undefined;
+	useLayoutEffect(() => {
+		if (!devices || !authorized) return;
+		const owner = new AbortController();
+		const scope = { session, conversation };
+		const idle = () => !owner.signal.aborted && engine.devicePhase === "stopped" && !othersRunning(key, engine);
+		const accept = (event: Event) =>
+			idle() &&
+			event instanceof Event &&
+			event.isTrusted &&
+			event.type === "click" &&
+			event.eventPhase !== Event.NONE &&
+			document.visibilityState === "visible";
+		devices.attachVoice(
+			{
+				scope,
+				phase: () => engine.devicePhase,
+				canStart: idle,
+				canSelect: idle,
+				start(event) {
+					if (!accept(event)) return false;
+					startVoice(key, engine, true);
+					return true;
+				},
+				select(id, event) {
+					if (!accept(event)) return false;
+					engine.selectedInput = id;
+					return true;
+				},
+			},
+			owner.signal,
+		);
+		engine.deviceObserver = {
+			refresh: () => void devices.refresh(),
+			changed: () => devices.changed(scope),
+			captured: (id) => devices.captured(scope, id),
+		};
+		if (engine.running) devices.captured(scope, engine.capturedInput);
+		return () => {
+			owner.abort();
+			engine.deviceObserver = undefined;
+			if (engine.selectedInput) remembered.delete(key);
+			engine.selectedInput = "";
+		};
+	}, [devices, authorized, session, conversation, key, engine]);
 	useEffect(() => {
 		live.engines.set(key, engine);
 		const mine = all.get(key) ?? new Set<VoiceEngine>();

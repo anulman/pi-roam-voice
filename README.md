@@ -11,6 +11,11 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
   The microphone becomes an orb: listening (breathing), hearing you (green), the agent working (spinning amber),
   preparing speech (faint violet), speaking (violet). It pulses with the sound. Nothing shows under the composer while
   voice mode works; an error shows there in plain words until it is fixed.
+- **Choose a microphone:** With compatible Pi Roam Audio, ask for audio devices while Voice is off. Pick an
+  available input, then tap Start Voice in chat or the microphone beside Send. The choice lasts for this
+  conversation's current control, not across reloads. A missing or unverifiable input fails instead of opening
+  a different microphone. Choose another input or **Use system default microphone** to reset it. Device changes
+  never unmute Voice. Audio can show the input reported by the browser, not a verified hardware route.
 - **Talk.** Each pause sends what you said as your message. Talk over an answer to stop it; say "stop" (or "be
   quiet", "never mind") to stop the agent too.
 - **Tap the orb** while an answer is read to stop the reading; tap it again to turn voice mode off. The small
