@@ -17,6 +17,7 @@ import {
 	type Context,
 	contribute,
 	type FacetHost,
+	isChordError,
 	type PiRoamPrincipal,
 	reportError,
 	type SessionId,
@@ -291,7 +292,7 @@ function VoiceControl({
 			remembered.add(key);
 			refused.delete(key);
 			stopOthers(key, engine);
-			void engine.start();
+			void engine.start({ duplex: true });
 		}
 	};
 	const phase = engine.phase;
@@ -416,11 +417,14 @@ function useVoiceEngine({
 		() =>
 			new VoiceEngine(
 				{
-					address: async () => {
+					address: async (onForbidden) => {
 						const service = now.current.serviceHeld;
 						if (service === undefined) throw new Error("the speech service isn't reachable yet");
 						const answer = await callValue(now.current.ask, (ctx) =>
-							service.plain.roomUrl({ session, conversation }, ctx),
+							service.plain.roomUrl({ session, conversation }, ctx).catch((error: unknown) => {
+								if (isChordError(error, "forbidden")) onForbidden();
+								throw error;
+							}),
 						);
 						return answer.url;
 					},
