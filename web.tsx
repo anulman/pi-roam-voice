@@ -18,7 +18,7 @@ import { VoiceSection } from "./voice-settings.tsx";
 
 export default defineFacet((host, self) => {
 	contributeVoiceActivity(host);
-	registerOutput(host);
+	registerOutput(host, self);
 	composerPart(self, { slot: "controls", part: voicePlugin.id("mic"), component: VoiceButton });
 	composerPart(self, { slot: "below", part: voicePlugin.id("status"), component: VoiceStatus });
 	preferenceSection(self, {

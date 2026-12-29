@@ -50,18 +50,32 @@ The plugin has no runtime dependencies: Pi Roam, React and Elanor are the runnin
 
 ### Optional shared playback
 
-Voice works on its own. To share its playback context with a compatible client, install the reviewed
-[Pi Roam Audio](https://github.com/anulman/pi-roam-audio) commit using this exact address:
+Voice works on its own. To share playback with a client such as [Music](https://github.com/anulman/pi-roam-music),
+install [Audio](https://github.com/anulman/pi-roam-audio) first. Both plugins must support this exact Audio commit:
 
 ```text
-https://github.com/anulman/pi-roam-audio@08963f8d3ea88e81909b859f5b6056f87d2dd1a0
+https://github.com/anulman/pi-roam-audio@cfd117fc63f18bd23b538285d1e76d5dd6405f0b
 ```
 
-The repository identity alone does not verify a revision. Voice checks the running Git commit and requires
-an explicit commit pin, not a tag, branch or folder. Start Voice in the foreground after setup. The optional
-participant can prepare playback in that tap and attach to the output after the microphone opens. It never
-receives the microphone context. Unmuting does not start playback. This is not a player or a guarantee of
-background playback.
+In **Plugins → Add plugin**, use that address, then install this Voice fork and the client from their own
+HTTPS GitHub addresses with `@` and a full 40-character commit SHA. For example, after reviewing the two
+revisions and setting `VOICE_SHA` and `MUSIC_SHA`:
+
+```sh
+pi-roam plugin install https://github.com/anulman/pi-roam-audio@cfd117fc63f18bd23b538285d1e76d5dd6405f0b
+pi-roam plugin install "https://github.com/anulman/pi-roam-voice@${VOICE_SHA:?Set VOICE_SHA first}"
+pi-roam plugin install "https://github.com/anulman/pi-roam-music@${MUSIC_SHA:?Set MUSIC_SHA first}"
+```
+
+Use one copy of each plugin. Branches, tags, folders and the previous Audio release do not qualify.
+Apply changes and reload the page. In **Settings → Audio**, verify both revisions and roles (Voice as
+provider, Music as client), then choose **Approve pair** for this browser and account. To stop sharing,
+choose **Revoke approval** there. A different revision needs new approval.
+
+Connect your library in Music and check **Voice playback → Prepare music when I start Voice**. Start Voice
+in the foreground. The tap can prepare playback before microphone permission; Audio only receives the
+playback context after the microphone opens. The client receives neither context. Approving the pair does
+not grant library access or start playback. Unmuting does not start playback either.
 
 ## The speech server
 

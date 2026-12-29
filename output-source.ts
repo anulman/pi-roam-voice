@@ -3,14 +3,15 @@ import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/s
 import { OutputSource, outputRepository } from "./voice/output-source.ts";
 
 const url = "https://github.com/anulman/pi-roam-audio";
-const revision = "08963f8d3ea88e81909b859f5b6056f87d2dd1a0";
+const revision = "cfd117fc63f18bd23b538285d1e76d5dd6405f0b";
 
 export function approvedOutput(list: SourcesListing): boolean {
 	if (list.kind !== "ready") return false;
-	const source = list.sources.find((row) => row.repository === outputRepository);
+	const matches = list.sources.filter((row) => row.repository === outputRepository);
+	const source = matches[0];
 	return (
-		!!source &&
-		source.admitted &&
+		matches.length === 1 &&
+		source?.admitted === true &&
 		source.pinned &&
 		source.case === "current" &&
 		source.state.kind === "ready" &&

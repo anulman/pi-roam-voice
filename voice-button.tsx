@@ -52,7 +52,7 @@ import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
-import { Output } from "./voice/output-facet.ts";
+import { Output, resolveOutput } from "./voice/output-facet.ts";
 import { OutputSource } from "./voice/output-source.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
@@ -454,10 +454,11 @@ function useVoiceEngine({
 			),
 		[session, conversation],
 	);
-	const participant = useRegistry(Output);
-	const source = useHeld(OutputSource, participant ? NO_PARAMS : undefined, ["allowed"]);
+	const offer = useRegistry(Output);
+	const source = useHeld(OutputSource, offer ? NO_PARAMS : undefined, ["allowed"]);
 	const connected = useRegistry(PageConnection) === "connected";
-	const output = connected && source.kind === "ready" && source.held.data.allowed ? participant : undefined;
+	const output =
+		connected && source.kind === "ready" && source.held.data.allowed && offer ? resolveOutput(offer) : undefined;
 	useLayoutEffect(() => {
 		engine.setOutputParticipant(output);
 		return () => engine.setOutputParticipant(undefined);
