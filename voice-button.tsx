@@ -27,6 +27,7 @@ import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type Action,
 	type Held,
+	PageConnection,
 	useAction,
 	useHeld,
 	useMessages,
@@ -52,6 +53,7 @@ import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
 import { Output } from "./voice/output-facet.ts";
+import { OutputSource } from "./voice/output-source.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
 
@@ -452,7 +454,10 @@ function useVoiceEngine({
 			),
 		[session, conversation],
 	);
-	const output = useRegistry(Output);
+	const participant = useRegistry(Output);
+	const source = useHeld(OutputSource, participant ? NO_PARAMS : undefined, ["allowed"]);
+	const connected = useRegistry(PageConnection) === "connected";
+	const output = connected && source.kind === "ready" && source.held.data.allowed ? participant : undefined;
 	useLayoutEffect(() => {
 		engine.setOutputParticipant(output);
 		return () => engine.setOutputParticipant(undefined);
