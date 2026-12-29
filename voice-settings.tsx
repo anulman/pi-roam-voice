@@ -48,6 +48,7 @@ export function VoiceSection() {
 			{why === undefined ? null : <ErrorLine text={why} />}
 			<Choices voices={voices} />
 			<Text>{t("howTo")}</Text>
+			<Text>{t("mutePrivacy")}</Text>
 		</Stack>
 	);
 }
