@@ -10,7 +10,7 @@ import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { debug, Proof } from "./debug-contract.ts";
 import { diagnosticCodes } from "./diagnostics.ts";
 
-const revision = "7ad8ef781efb3ca99be24cf2b8264eb5d5d4ddc3";
+const revision = "b6ce277b770adfbf21c705dc68ec50b8c879f88b";
 export function declare(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
 	const declarations = debug.registry<object, unknown>("catalog", { version: 1 });
 	self.contribute(declarations, { name: "voice", codes: diagnosticCodes, scoped: true });
@@ -22,7 +22,7 @@ export function declare(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
 			return {
 				trusted: live.derive([sources], ([s]) => {
 					if (s.kind !== "ready") return false;
-					const rows = s.sources.filter((x) => x.repository === "git-pi-roam-debug-b7mlixmowwini");
+					const rows = s.sources.filter((x) => x.repository === "git-pi-roam-plugdebug-aj3hevhitimyl");
 					const r = rows[0];
 					return (
 						rows.length === 1 &&
@@ -34,7 +34,7 @@ export function declare(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
 						r.state.kind === "ready" &&
 						r.running?.kind === "git" &&
 						r.running.ref.kind === "commit" &&
-						r.running.url === "https://github.com/anulman/pi-roam-debug" &&
+						r.running.url === "https://github.com/anulman/pi-roam-plugdebug" &&
 						r.running.commit === revision
 					);
 				}),

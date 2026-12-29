@@ -13,7 +13,7 @@ export function inspect(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
 	const ports = new WeakMap<object, Port>();
 	host.serve(inbox, {
 		compose(entries) {
-			const rows = entries.filter((r) => r.plugin === "git-pi-roam-debug-b7mlixmowwini");
+			const rows = entries.filter((r) => r.plugin === "git-pi-roam-plugdebug-aj3hevhitimyl");
 			const row = rows[0];
 			if (rows.length !== 1 || row?.type !== debug.id("ports") || row.version !== 1 || !row.value) return;
 			const token = Object.freeze({});
