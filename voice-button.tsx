@@ -24,7 +24,15 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
-import { type Action, type Held, useAction, useHeld, useMessages, useSheet } from "@earendil-works/pi-roam/v1/web";
+import {
+	type Action,
+	type Held,
+	useAction,
+	useHeld,
+	useMessages,
+	useRegistry,
+	useSheet,
+} from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
@@ -43,6 +51,7 @@ import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
+import { Output } from "./voice/output-facet.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
 
@@ -180,7 +189,7 @@ const SETUP = "voice-setup";
  * Has voice mode start in conversation `key` once it is ready. The browser asks for the microphone now, in the tap,
  * rather than minutes later out of nowhere; a refusal is said at once and takes the wait back.
  */
-async function waitFor(key: string): Promise<void> {
+async function waitFor(key: string, engine: VoiceEngine): Promise<void> {
 	remembered.add(key);
 	refused.delete(key);
 	live.changed();
@@ -188,6 +197,7 @@ async function waitFor(key: string): Promise<void> {
 		const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 		for (const track of stream.getTracks()) track.stop();
 	} catch (error) {
+		engine.cancelPreparation();
 		remembered.delete(key);
 		refused.set(key, microphoneError(error));
 		live.changed();
@@ -268,20 +278,22 @@ function VoiceControl({
 	const tap = on ? "toggle" : tapOf(setup?.state, waiting);
 	if (serviceHeld === undefined || tap === "none" || feed?.can.send === undefined) return null;
 	const wait = () => {
-		if (!remembered.has(key)) void waitFor(key);
+		if (!remembered.has(key)) void waitFor(key, engine);
 	};
 	const forget = () => {
+		engine.cancelPreparation();
 		remembered.delete(key);
 		live.changed();
 	};
-	const press = () => {
-		if (tap === "toggle") return toggle();
+	const press = (event: { isTrusted: boolean }) => {
+		if (tap === "toggle") return toggle(event.isTrusted);
+		if (tap === "wait-quietly" && !remembered.has(key)) engine.prepareOutput(event.isTrusted);
 		if (tap === "forget") return forget();
 		refused.delete(key);
 		if (tap !== "ask") wait();
 		if (tap !== "wait-quietly") sheet.open(SETUP);
 	};
-	const toggle = () => {
+	const toggle = (trusted: boolean) => {
 		if (engine.running && engine.audioBlocked) return engine.unblock();
 		// While an answer is read, a tap stops only that; another turns voice mode off.
 		if (engine.reading) return engine.interrupt();
@@ -292,7 +304,7 @@ function VoiceControl({
 			remembered.add(key);
 			refused.delete(key);
 			stopOthers(key, engine);
-			void engine.start({ duplex: true });
+			void engine.start({ duplex: true, trusted });
 		}
 	};
 	const phase = engine.phase;
@@ -440,6 +452,11 @@ function useVoiceEngine({
 			),
 		[session, conversation],
 	);
+	const output = useRegistry(Output);
+	useLayoutEffect(() => {
+		engine.setOutputParticipant(output);
+		return () => engine.setOutputParticipant(undefined);
+	}, [engine, output]);
 	const key = `${session}#${conversation}`;
 	useEffect(() => {
 		live.engines.set(key, engine);

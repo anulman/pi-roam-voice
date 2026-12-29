@@ -36,6 +36,7 @@ import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.
 import { keepDuplex, requestDuplex } from "./duplex.ts";
 import { ECHO_TAIL_MS, Interruption } from "./interruption.ts";
 import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
+import { type OutputParticipant, OutputParticipation } from "./output.ts";
 import { SpeechPlayback } from "./playback.ts";
 import { bargeInPhase, echoCancellationFor } from "./policy.ts";
 import {
@@ -213,6 +214,17 @@ export class VoiceEngine {
 	readonly #sendLog: ((batch: LogBatch) => Promise<void>) | undefined;
 	#running = false;
 	#micStream: MediaStream | undefined;
+	readonly #output = new OutputParticipation();
+	setOutputParticipant(participant: OutputParticipant | undefined) {
+		this.#output.set(participant);
+	}
+	prepareOutput(trusted: boolean) {
+		if (!this.#running) this.#output.begin(trusted, true);
+	}
+	cancelPreparation() {
+		if (!this.#running) this.#output.cancel();
+	}
+
 	#restoreAudio: (() => void) | undefined;
 	/** Whether the microphone runs with the browser's echo canceller (off while the output is headphones). */
 	#echoCancellation = true;
@@ -299,6 +311,7 @@ export class VoiceEngine {
 	/** This person's pause before an utterance ends (seconds), sent to the room. */
 	#pause: number | undefined;
 	readonly #playback = new SpeechPlayback({
+		beforeResume: () => this.#output.beforeResume(false),
 		log: (message) => this.#log(message),
 		setMicInputBlockedUntil: (time) => {
 			this.#ignoreMicUntil = time;
@@ -457,10 +470,13 @@ export class VoiceEngine {
 		}
 		const track = this.#micStream?.getAudioTracks()[0];
 		if (!this.#deviceMuted || !track || !this.#ready()) return;
-		this.#activation.pair(track, (valid) => {
+		const lease = this.#output.attached();
+		this.#activation.pair(track, lease, (valid) => {
 			if (!this.#ready() || !this.#deviceMuted || track !== this.#micStream?.getAudioTracks()[0])
 				return this.#activation.cancel();
-			this.#connectInput(() => valid() && track === this.#micStream?.getAudioTracks()[0]);
+			this.#connectInput(
+				() => valid() && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
+			);
 		});
 	};
 
@@ -557,7 +573,7 @@ export class VoiceEngine {
 			this.#endRetention();
 			const track = this.#micStream?.getAudioTracks()[0];
 			if (headset && track && this.#restoreAudio && this.#ready())
-				this.#retained = keepDuplex(this.#restoreAudio, track, this.#releaseDuplex);
+				this.#retained = keepDuplex(this.#restoreAudio, track, this.#releaseDuplex, this.#output.attached());
 			if (!this.#retained) this.#releaseDuplex();
 			if (this.#muted) {
 				this.#update();
@@ -582,7 +598,11 @@ export class VoiceEngine {
 			if (!this.#ready()) return;
 			if (!document.hidden && !this.#restoreAudio) this.#restoreAudio = requestDuplex();
 			this.#activation.cancel();
-			this.#connectInput(() => track === this.#micStream?.getAudioTracks()[0]);
+			const lease = this.#output.attached();
+			this.#connectInput(
+				() =>
+					!lease?.aborted && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
+			);
 			return;
 		}
 		this.#update();
@@ -594,7 +614,7 @@ export class VoiceEngine {
 	}
 
 	/** Starts listening; call from a user gesture (microphone permission, audio playback). */
-	async start({ duplex = false } = {}): Promise<void> {
+	async start({ duplex = false, trusted = false } = {}): Promise<void> {
 		if (this.#running) return;
 		const capture = ++this.#capture;
 		this.#running = true;
@@ -610,7 +630,11 @@ export class VoiceEngine {
 		addEventListener("pagehide", this.#onHide);
 		document.addEventListener("visibilitychange", this.#onHide);
 		try {
-			if (duplex && !document.hidden) this.#restoreAudio = requestDuplex();
+			if (duplex && !document.hidden) {
+				this.#output.cancel();
+				this.#restoreAudio = requestDuplex();
+				this.#output.begin(trusted);
+			} else this.#restoreAudio = this.#output.takeDuplex();
 			// pibot's startRecognition, with the echo canceller; headphones turn it off right after (`#followOutput`).
 			this.#echoCancellation = true;
 			const micStream = await this.#openMicrophone(true);
@@ -630,6 +654,8 @@ export class VoiceEngine {
 			// mode). Still within the tap's activation where the permission was given before: unlocked now; else the
 			// audio waits for the next tap (`audioBlocked`).
 			this.#playback.unlock();
+			const output = this.#playback.existingContext;
+			if (output) this.#output.attach(output);
 			this.#log(`local STT started: browserRate=${micAudioContext.sampleRate} ${this.#describe(micAudioContext)}`);
 			// A suspended microphone context stops the microphone (its processor no longer runs).
 			micAudioContext.onstatechange = () => {
@@ -656,6 +682,7 @@ export class VoiceEngine {
 	}
 
 	stop(): void {
+		this.cancelPreparation();
 		if (!this.#running) return;
 		this.#log("stop");
 		this.#running = false;
@@ -714,7 +741,11 @@ export class VoiceEngine {
 		const canResume =
 			!this.#muted ||
 			(!document.hidden && mic?.state === "suspended" && available(this.#micStream?.getAudioTracks()[0]));
-		for (const context of [this.#playback.existingContext, canResume ? mic : undefined])
+		const output = this.#playback.existingContext;
+		for (const context of [
+			output && this.#output.beforeResume(true) ? output : undefined,
+			canResume ? mic : undefined,
+		])
 			void context
 				?.resume()
 				.catch(() => {})
@@ -728,6 +759,7 @@ export class VoiceEngine {
 	}
 
 	#release(): void {
+		this.#output.cancel();
 		this.#unfollowTrack();
 		this.#releaseDuplex();
 		this.#capture++;
@@ -840,6 +872,7 @@ export class VoiceEngine {
 	/** Whether `context` runs, resuming it if it can (without a gesture `resume()` may stay pending). */
 	async #resume(context: AudioContext): Promise<boolean> {
 		if (isRunning(context)) return true;
+		if (context === this.#playback.existingContext && !this.#output.beforeResume(false)) return isRunning(context);
 		const started = performance.now();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([

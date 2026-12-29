@@ -59,15 +59,16 @@ export class HeadsetActivation {
 		this.#pending?.abort();
 		this.#pending = undefined;
 	};
-	pair(track: MediaStreamTrack, commit: (valid: () => boolean) => void) {
+	pair(track: MediaStreamTrack, lease: AbortSignal | undefined, commit: (valid: () => boolean) => void) {
 		this.cancel();
-		if (observers.size !== 1 || !track.enabled || track.readyState !== "live") return;
+		if (lease?.aborted || observers.size !== 1 || !track.enabled || track.readyState !== "live") return;
 		try {
 			const session = audioSession(),
 				epoch = generation;
 			const pending = new AbortController();
 			this.#pending = pending;
 			const options = { signal: pending.signal };
+			lease?.addEventListener("abort", this.cancel, options);
 			track.addEventListener("mute", this.cancel, options);
 			track.addEventListener("ended", this.cancel, options);
 			const policy = currentPolicy();

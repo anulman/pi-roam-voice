@@ -38,11 +38,12 @@ export function requestDuplex(target?: Session): (() => void) | undefined {
 	return undefined;
 }
 
-export function keepDuplex(release: () => void, track: MediaStreamTrack, end: () => void) {
+export function keepDuplex(release: () => void, track: MediaStreamTrack, end: () => void, lease?: AbortSignal) {
 	const lifetime = new AbortController();
 	try {
 		const session = audioSession();
 		if (
+			lease?.aborted ||
 			!session?.addEventListener ||
 			owners.get(session) !== release ||
 			session.type !== "play-and-record" ||
@@ -60,6 +61,7 @@ export function keepDuplex(release: () => void, track: MediaStreamTrack, end: ()
 		};
 		if (!valid()) return;
 		const { signal } = lifetime;
+		lease?.addEventListener("abort", end, { signal });
 		session.addEventListener(
 			"statechange",
 			() => {

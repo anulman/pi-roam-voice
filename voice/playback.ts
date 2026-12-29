@@ -31,6 +31,7 @@ const pcmRebufferMaxSeconds = 0.5;
 const WATCHDOG_SLACK_MS = 2000;
 
 export type PlaybackDeps = {
+	beforeResume?: () => boolean;
 	log: (message: string) => void;
 	setMicInputBlockedUntil: (time: number) => void;
 	onSpeakingChange: (speaking: boolean) => void;
@@ -191,7 +192,7 @@ export class SpeechPlayback {
 	startPcmStream(sampleRate: number): void {
 		this.#interruptTtsOnly();
 		const context = this.context();
-		void context.resume();
+		if (this.#deps.beforeResume?.() !== false) void context.resume().catch(() => {});
 		const highpass = context.createBiquadFilter();
 		highpass.type = "highpass";
 		highpass.frequency.value = 150;
@@ -325,7 +326,7 @@ export class SpeechPlayback {
 	pushHumanAudio(participant: string, pcm: Uint8Array, sampleRate: number): void {
 		if (pcm.byteLength < 2) return;
 		const context = this.context();
-		void context.resume();
+		if (this.#deps.beforeResume?.() !== false) void context.resume().catch(() => {});
 		if (!this.#humans) {
 			const bus = context.createGain();
 			bus.connect(context.destination);
