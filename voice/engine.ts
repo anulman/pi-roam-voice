@@ -69,7 +69,7 @@ export type VoicePhase =
 	| "error";
 
 /** Where the voice room is: a single-use address of the person's room of the conversation, asked for at each connect. */
-export type VoiceRoom = { address: () => Promise<string> };
+export type VoiceRoom = { address: (onForbidden: () => void) => Promise<string> };
 
 /**
  * Calls `listener` with `watchable`'s value now and at each change, until the answer is called; the watch made through
@@ -703,7 +703,11 @@ export class VoiceEngine {
 	}
 
 	#connect(): void {
-		void this.#room.address().then(
+		const duplex = this.#restoreAudio;
+		const onForbidden = () => {
+			if (duplex === this.#restoreAudio) this.#releaseDuplex();
+		};
+		void this.#room.address(onForbidden).then(
 			(address) => {
 				if (this.#running && this.#socket === undefined) this.#open(address);
 			},
@@ -744,7 +748,7 @@ export class VoiceEngine {
 			if (this.#socket !== socket || !this.#running) return;
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
 			this.#socket = undefined;
-			this.#releaseDuplex();
+			if (event.code === 1008) this.#releaseDuplex();
 			this.#userSpeaking = false;
 			this.#forgetUtterances();
 			this.#bargeInDetector.resetStreaming();
