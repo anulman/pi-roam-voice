@@ -459,7 +459,6 @@ export class VoiceEngine {
 		addEventListener("pagehide", this.#onHide);
 		document.addEventListener("visibilitychange", this.#onHide);
 		try {
-			// Request the audio mode in the tap, before waiting for microphone permission.
 			if (duplex && !document.hidden) this.#restoreAudio = requestDuplex();
 			// pibot's startRecognition, with the echo canceller; headphones turn it off right after (`#followOutput`).
 			this.#echoCancellation = true;

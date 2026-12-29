@@ -28,3 +28,17 @@ it("leaves an interrupted session, an explicit mode and a read-only session alon
 		assert.equal(session.type, before);
 	}
 });
+
+it("skips duplex when the browser lacks audioSession or refuses access", (t) => {
+	assert.equal(requestDuplex(), undefined);
+	Object.defineProperty(navigator, "audioSession", {
+		configurable: true,
+		get() {
+			throw new Error("Access denied");
+		},
+	});
+	t.after(() => {
+		Reflect.deleteProperty(navigator, "audioSession");
+	});
+	assert.equal(requestDuplex(), undefined);
+});
