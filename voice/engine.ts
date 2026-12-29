@@ -456,7 +456,7 @@ export class VoiceEngine {
 			processor.onaudioprocess = (event) => {
 				if (processor !== this.#micProcessor || !this.#running) return;
 				if (authorized) {
-					if (!this.#ready() || !authorized() || !available(stream.getAudioTracks()[0])) {
+					if (!this.#ready() || !authorized() || !available(this.#micStream?.getAudioTracks()[0])) {
 						this.#activation.cancel();
 						this.#disconnectInput();
 						this.#update();
@@ -470,7 +470,8 @@ export class VoiceEngine {
 					this.#log("microphone unmuted");
 					this.#update();
 				}
-				if (this.#muted || processor !== this.#micProcessor || !available(stream.getAudioTracks()[0])) return;
+				if (this.#muted || processor !== this.#micProcessor || !available(this.#micStream?.getAudioTracks()[0]))
+					return;
 				const input = event.inputBuffer.getChannelData(0);
 				this.#microphone(input, event.inputBuffer.sampleRate);
 			};
