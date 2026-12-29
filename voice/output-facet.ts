@@ -1,6 +1,6 @@
 import { type FacetHost, type FacetSelf, type PiRoamPrincipal, plugin } from "@earendil-works/pi-roam/v1";
 import type { OutputParticipant } from "./output.ts";
-import { outputRepository } from "./output-source.ts";
+import { outputRepository, outputRevision } from "./output-source.ts";
 
 const audio = plugin("anulman.audio");
 const providers = audio.registry<object, unknown>("providers", { version: 1 });
@@ -17,7 +17,7 @@ export function resolveOutput(token: object) {
 }
 
 export function registerOutput(host: FacetHost<PiRoamPrincipal>, self: FacetSelf) {
-	const key = Object.freeze({});
+	const key = Object.freeze({ audio: outputRevision });
 	self.contribute(providers, key);
 	host.serve(Output, {
 		compose(entries) {

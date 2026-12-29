@@ -50,32 +50,21 @@ The plugin has no runtime dependencies: Pi Roam, React and Elanor are the runnin
 
 ### Optional shared playback
 
-Voice works on its own. To share playback with a client such as [Music](https://github.com/anulman/pi-roam-music),
-install [Audio](https://github.com/anulman/pi-roam-audio) first. Both plugins must support this exact Audio commit:
+Voice works on its own. To share playback, install [Audio](https://github.com/anulman/pi-roam-audio)
+first. In **Plugins → Add plugin**, enter:
 
 ```text
-https://github.com/anulman/pi-roam-audio@cfd117fc63f18bd23b538285d1e76d5dd6405f0b
+https://github.com/anulman/pi-roam-audio@5a91e5608b56054cc873043d253a0fb05c85fa21
 ```
 
-In **Plugins → Add plugin**, use that address, then install this Voice fork and the client from their own
-HTTPS GitHub addresses with `@` and a full 40-character commit SHA. For example, after reviewing the two
-revisions and setting `VOICE_SHA` and `MUSIC_SHA`:
+Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
+full commit SHA. Check the client's supported Voice revision and use the same Audio commit for both.
+Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
 
-```sh
-pi-roam plugin install https://github.com/anulman/pi-roam-audio@cfd117fc63f18bd23b538285d1e76d5dd6405f0b
-pi-roam plugin install "https://github.com/anulman/pi-roam-voice@${VOICE_SHA:?Set VOICE_SHA first}"
-pi-roam plugin install "https://github.com/anulman/pi-roam-music@${MUSIC_SHA:?Set MUSIC_SHA first}"
-```
-
-Use one copy of each plugin. Branches, tags, folders and the previous Audio release do not qualify.
-Apply changes and reload the page. In **Settings → Audio**, verify both revisions and roles (Voice as
-provider, Music as client), then choose **Approve pair** for this browser and account. To stop sharing,
-choose **Revoke approval** there. A different revision needs new approval.
-
-Connect your library in Music and check **Voice playback → Prepare music when I start Voice**. Start Voice
-in the foreground. The tap can prepare playback before microphone permission; Audio only receives the
-playback context after the microphone opens. The client receives neither context. Approving the pair does
-not grant library access or start playback. Unmuting does not start playback either.
+Compatible plugins connect automatically. Connecting does not open the microphone or start playback.
+Use the client's playback controls and start Voice normally in the foreground. The tap can prepare
+playback before microphone permission; Audio only receives the playback context after the microphone
+opens. The client receives neither context. Unmuting does not start playback.
 
 ## The speech server
 

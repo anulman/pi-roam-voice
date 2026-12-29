@@ -1,9 +1,8 @@
 import { allow, constant, deny, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
-import { OutputSource, outputRepository } from "./voice/output-source.ts";
+import { OutputSource, outputRepository, outputRevision } from "./voice/output-source.ts";
 
 const url = "https://github.com/anulman/pi-roam-audio";
-const revision = "cfd117fc63f18bd23b538285d1e76d5dd6405f0b";
 
 export function approvedOutput(list: SourcesListing): boolean {
 	if (list.kind !== "ready") return false;
@@ -18,7 +17,7 @@ export function approvedOutput(list: SourcesListing): boolean {
 		source.pending === null &&
 		source.running?.kind === "git" &&
 		source.running.url === url &&
-		source.running.commit === revision &&
+		source.running.commit === outputRevision &&
 		source.running.ref.kind === "commit"
 	);
 }

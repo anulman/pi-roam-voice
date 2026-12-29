@@ -5,10 +5,10 @@ import { BACKGROUND_CONTEXT, contribute, createHost, defineFacet, plugin } from 
 import type { ListedSource } from "@earendil-works/pi-roam/v1/server";
 import { approvedOutput } from "../output-source.ts";
 import { Output, registerOutput, resolveOutput } from "../voice/output-facet.ts";
-import { outputRepository } from "../voice/output-source.ts";
+import { outputRepository, outputRevision } from "../voice/output-source.ts";
 
 it("only allows the installed playback commit, not another ref at the same repository", () => {
-	const commit = "cfd117fc63f18bd23b538285d1e76d5dd6405f0b";
+	const commit = "5a91e5608b56054cc873043d253a0fb05c85fa21";
 	const url = "https://github.com/anulman/pi-roam-audio";
 	const running = { kind: "git", url, ref: { kind: "commit" }, commit } as const;
 	const source: ListedSource = {
@@ -34,7 +34,7 @@ it("only allows the installed playback commit, not another ref at the same repos
 		approvedOutput({ kind: "ready", sources: [{ ...source, ...changes }], updateChecks: null });
 	assert.equal(allowed({}), true);
 	assert.equal(approvedOutput({ kind: "ready", sources: [source, source], updateChecks: null }), false);
-	assert.equal(allowed({ running: { ...running, commit: "08963f8d3ea88e81909b859f5b6056f87d2dd1a0" } }), false);
+	assert.equal(allowed({ running: { ...running, commit: "cfd117fc63f18bd23b538285d1e76d5dd6405f0b" } }), false);
 	assert.equal(allowed({ running: { ...running, commit: "0".repeat(40) } }), false);
 	assert.equal(allowed({ running: { ...running, ref: { kind: "tag", name: "v0.2.0" } } }), false);
 	assert.equal(allowed({ running: { ...running, url: `${url}-other` } }), false);
@@ -46,14 +46,16 @@ it("only allows the installed playback commit, not another ref at the same repos
 it("seals the typed playback route and ignores lookalike contributors", async () => {
 	const voice = { name: "git-pi-roam-voice-qh6hfixjg3hei", facet: defineFacet(registerOutput) };
 	const participant = { begin: () => undefined };
-	const ports = { provider: () => participant };
 	const audio = plugin("anulman.audio");
+	const providers = audio.registry<object, object | undefined>("providers", { version: 1 });
 	for (const kind of ["impostor", "untyped", "other", "approved"]) {
 		const host = createHost<PiRoamPrincipal>({ onError: (error) => assert.fail(error.kind) });
+		let marker: object | undefined;
 		const peer = {
 			name: kind === "impostor" ? "git-other" : outputRepository,
 			facet: defineFacet((host, self) => {
-				host.serve(audio.registry("providers", { version: 1 }), { compose: () => undefined });
+				host.serve(providers, { compose: (rows) => rows[0]?.value });
+				const ports = { provider: (key: object) => (key === marker ? participant : undefined) };
 				if (kind === "untyped") self.contribute(Output, ports);
 				else
 					contribute(host, audio.id(kind === "other" ? "other" : "routes"), (life) =>
@@ -63,6 +65,9 @@ it("seals the typed playback route and ignores lookalike contributors", async ()
 		};
 		try {
 			await host.load([voice, peer], BACKGROUND_CONTEXT);
+			marker = (await host.registry(providers, BACKGROUND_CONTEXT)).value;
+			assert.deepEqual(marker, { audio: outputRevision });
+			assert.ok(Object.isFrozen(marker));
 			const offer = (await host.registry(Output, BACKGROUND_CONTEXT)).value;
 			if (kind === "approved") {
 				assert.ok(offer);
