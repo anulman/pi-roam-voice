@@ -374,6 +374,7 @@ export class VoiceEngine {
 			case "level":
 				this.level = event.value;
 				return;
+			case "input-gap":
 			case "muted":
 				this.#bargeInDetector.discardInput();
 				this.#resampler.reset();

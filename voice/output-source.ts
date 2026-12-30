@@ -2,7 +2,7 @@ import { bool, obj, Server } from "@earendil-works/pi-roam/v1";
 import { voicePlugin } from "../plugin.ts";
 
 export const outputRepository = "git-pi-roam-audio-wjc2uisaqpisp";
-export const outputRevision = "18f8ec4f26e7097a4d3cbcc10245a81de95b759c";
+export const outputRevision = "fa2514ff3b8efb7d78448283516f591b4857c6c6";
 export const OutputSource = voicePlugin.remote("output-source", {
 	version: 2,
 	params: {},
