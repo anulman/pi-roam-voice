@@ -324,10 +324,7 @@ export class VoiceEngine {
 		onError: (message) => this.#report(message),
 		onChange: () => this.#update(),
 	});
-	readonly #onDevices = (): void => {
-		void this.#logDevices();
-		this.#followOutput();
-	};
+	readonly #onDevices = (): void => this.#followOutput();
 	readonly #client = Math.random().toString(36).slice(2, 8);
 	#logs: LogBatch["events"] = [];
 	#dropped = 0;
@@ -463,7 +460,6 @@ export class VoiceEngine {
 				this.#checkContext(micAudioContext);
 			};
 			// Where the sound goes (labels are readable once the microphone is allowed), now and on every change.
-			void this.#logDevices();
 			this.#followOutput();
 			navigator.mediaDevices.addEventListener("devicechange", this.#onDevices);
 			await this.#lockScreen();
@@ -1107,7 +1103,7 @@ export class VoiceEngine {
 		else this.#playback.cancelSpeech(reason);
 	}
 
-	/** The microphone with pibot's constraints and the echo canceller as given; its settings go to the log. */
+	/** The microphone with pibot's constraints and the echo canceller as given. */
 	async #openMicrophone(echoCancellation: boolean): Promise<MediaStream> {
 		const constraints = micAudioConstraints(echoCancellation);
 		const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
@@ -1115,8 +1111,6 @@ export class VoiceEngine {
 		await audioTrack?.applyConstraints(constraints).catch((error: unknown) => {
 			this.#log(`mic constraint apply failed: ${messageOf(error)}`);
 		});
-		const settings = audioTrack?.getSettings();
-		if (settings) this.#log(`mic settings: ${JSON.stringify(settings)}`);
 		return stream;
 	}
 
@@ -1186,31 +1180,6 @@ export class VoiceEngine {
 			this.#log(
 				`mic levels ${levels.playing ? "while the agent speaks" : "while listening"} (echo cancellation ${this.#echoCancellation ? "on" : "off"}): ${levels.frames} frames, rms peak ${digits(levels.peakRms)} mean ${digits(levels.meanRms)}, floor ${digits(levels.floor)}, level ${digits(levels.level)}, peak/floor ${(levels.peakRms / Math.max(levels.floor, 1e-6)).toFixed(1)}${residual}, ${levels.candidates} over both`,
 			);
-		}
-	}
-
-	/** The audio devices by label (never their IDs), and the output the playback context uses where the browser says. */
-	async #logDevices(): Promise<void> {
-		try {
-			const devices = await navigator.mediaDevices.enumerateDevices();
-			const labels = (kind: MediaDeviceKind) =>
-				devices
-					.filter((device) => device.kind === kind)
-					.map((device) => device.label || "(no label)")
-					.join(" | ") || "none listed";
-			const context = this.#playback.existingContext as (AudioContext & { sinkId?: unknown }) | undefined;
-			const sink = !context
-				? "no playback context yet"
-				: !("sinkId" in context)
-					? "sinkId not exposed"
-					: context.sinkId === ""
-						? "sinkId default"
-						: typeof context.sinkId === "string"
-							? "sinkId chosen device"
-							: "sinkId none";
-			this.#log(`devices: outputs ${labels("audiooutput")}; inputs ${labels("audioinput")}; ${sink}`);
-		} catch (error) {
-			this.#log(`devices unknown: ${messageOf(error)}`);
 		}
 	}
 
