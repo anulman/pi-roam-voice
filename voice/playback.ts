@@ -1,6 +1,17 @@
-// Speech output adapted from badlogic/pibot src/client/tools/speech.ts at 2ef6b69.
-
-import type { VoiceSystem } from "./system.ts";
+// Speech output (ported from badlogic/pibot src/client/tools/speech.ts at 2ef6b69: its PCM stream). One stream per
+// spoken answer: PCM chunks are scheduled back to back on the playback AudioContext after a 0.4 s prebuffer, through
+// pibot's voice chain (high-pass 150 Hz, low-pass 7.2 kHz, +3.5 dB presence at 2.6 kHz, a compressor, gain 0.98) to the
+// output. The chain's output also feeds the barge-in reference (a script processor through a muted gain) and an
+// analyser for the orb's level. When the stream ends or is cancelled the microphone stays blocked for 500 ms (the
+// room's echo); a barge-in unblocks it at once.
+//
+// Adapted: the AudioContext is this object's (created on first use, as pibot's), callbacks replace pibot's face and
+// RPC plumbing, finished audio may be pushed as an AudioBuffer too, and a watchdog ends a stream whose audio clock
+// stalled (a suspended context never ends its sources), and an underrun re-buffers (pibot scheduled every later chunk
+// 20 ms ahead, so one late chunk made the rest of the answer choppy). Voice rooms add the other people's microphones:
+// each plays on its own schedule (16 kHz chunks, a jitter buffer that grows with each underrun), and the barge-in
+// reference is one bus that hears both Pi and the people (pibot's tap moved from the stream to that bus), so voices
+// from the speaker are not taken for yours.
 
 const pcmInitialPrebufferSeconds = 0.4;
 /** How far ahead a person's audio is scheduled when its stream starts: room relay jitter. */
@@ -20,7 +31,6 @@ const pcmRebufferMaxSeconds = 0.5;
 const WATCHDOG_SLACK_MS = 2000;
 
 export type PlaybackDeps = {
-	system: VoiceSystem;
 	log: (message: string) => void;
 	setMicInputBlockedUntil: (time: number) => void;
 	onSpeakingChange: (speaking: boolean) => void;
@@ -58,11 +68,6 @@ export class SpeechPlayback {
 	/** People's audio: their bus, and when each one's next chunk starts (on the context's clock). */
 	#humans: { bus: GainNode; next: Map<string, number>; delay: Map<string, number> } | undefined;
 
-	readonly #change = () => {
-		if (this.#audioContext) this.#deps.onContextState(this.#audioContext);
-	};
-	#tap?: ScriptProcessorNode;
-	#silent?: GainNode;
 	constructor(deps: PlaybackDeps) {
 		this.#deps = deps;
 	}
@@ -70,9 +75,10 @@ export class SpeechPlayback {
 	/** The playback context, created on first use. */
 	context(): AudioContext {
 		if (this.#audioContext) return this.#audioContext;
-		const context = this.#deps.system.context();
+		const context = new AudioContext();
 		this.#audioContext = context;
-		context.addEventListener("statechange", this.#change);
+		context.onstatechange = () => this.#deps.onContextState(context);
+		// pibot's playback tap, on a bus every played sound reaches.
 		const reference = context.createGain();
 		const referenceTap = context.createScriptProcessor(1024, 1, 1);
 		const silentReference = context.createGain();
@@ -84,8 +90,6 @@ export class SpeechPlayback {
 		reference.connect(referenceTap);
 		referenceTap.connect(silentReference);
 		silentReference.connect(context.destination);
-		this.#tap = referenceTap;
-		this.#silent = silentReference;
 		this.#reference = reference;
 		this.#deps.onContextState(context);
 		return context;
@@ -97,12 +101,12 @@ export class SpeechPlayback {
 	 */
 	unlock(): void {
 		const context = this.context();
-		void this.#deps.system.resume(context).catch(() => {});
+		void context.resume().catch(() => {});
 		try {
 			const silence = context.createBuffer(1, 1, context.sampleRate);
 			const source = context.createBufferSource();
 			source.buffer = silence;
-			source.connect(this.#deps.system.destination(context));
+			source.connect(context.destination);
 			source.start();
 		} catch (error) {
 			this.#deps.log(`unlock failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -173,8 +177,10 @@ export class SpeechPlayback {
 		const was = this.speaking;
 		this.#interruptTtsOnly();
 		this.#deps.onSpeakingChange(false);
-		if (was) this.#deps.setMicInputBlockedUntil(Date.now() + 500);
-		if (was) this.#deps.log(`TTS cancelled: ${reason}`);
+		if (was) {
+			this.#deps.setMicInputBlockedUntil(Date.now() + 500);
+			this.#deps.log(`TTS cancelled: ${reason}`);
+		}
 	}
 
 	cancelSpeechForBargeIn(): void {
@@ -187,7 +193,7 @@ export class SpeechPlayback {
 	startPcmStream(sampleRate: number): void {
 		this.#interruptTtsOnly();
 		const context = this.context();
-		if (this.#deps.system.beforeResume(false)) void this.#deps.system.resume(context).catch(() => {});
+		void context.resume();
 		const highpass = context.createBiquadFilter();
 		highpass.type = "highpass";
 		highpass.frequency.value = 150;
@@ -214,7 +220,7 @@ export class SpeechPlayback {
 		lowpass.connect(presence);
 		presence.connect(compressor);
 		compressor.connect(output);
-		output.connect(this.#deps.system.destination(context));
+		output.connect(context.destination);
 		if (this.#reference) output.connect(this.#reference);
 		output.connect(analyser);
 		this.#activePcmStream = {
@@ -256,6 +262,7 @@ export class SpeechPlayback {
 		const stream = this.#activePcmStream;
 		const audioContext = this.#audioContext;
 		if (!stream || !audioContext) return;
+		// More audio after the end was asked for: the stream goes on (the next sentence arrived in time).
 		stream.doneRequested = false;
 		const now = performance.now();
 		stream.chunks++;
@@ -271,7 +278,7 @@ export class SpeechPlayback {
 		}
 		const source = audioContext.createBufferSource();
 		source.buffer = audioBuffer;
-		source.connect(stream.nodes[0] ?? this.#deps.system.destination(audioContext));
+		source.connect(stream.nodes[0] ?? audioContext.destination);
 		stream.pendingSources++;
 		source.onended = () => {
 			source.disconnect();
@@ -320,10 +327,10 @@ export class SpeechPlayback {
 	pushHumanAudio(participant: string, pcm: Uint8Array, sampleRate: number): void {
 		if (pcm.byteLength < 2) return;
 		const context = this.context();
-		if (this.#deps.system.beforeResume(false)) void this.#deps.system.resume(context).catch(() => {});
+		void context.resume();
 		if (!this.#humans) {
 			const bus = context.createGain();
-			bus.connect(this.#deps.system.destination(context));
+			bus.connect(context.destination);
 			if (this.#reference) bus.connect(this.#reference);
 			this.#humans = { bus, next: new Map(), delay: new Map() };
 		}
@@ -337,12 +344,13 @@ export class SpeechPlayback {
 		source.buffer = buffer;
 		source.connect(bus);
 		source.onended = () => source.disconnect();
+		// Behind (a gap, or the first chunk): start again a little ahead, so the next chunks join without gaps. A gap
+		// while the person talks on (an underrun, not a pause) makes the buffer larger for the rest of the room.
 		let startAt = next.get(participant);
 		if (startAt === undefined || startAt < context.currentTime + pcmScheduleLeadSeconds) {
 			const late = startAt === undefined ? 0 : context.currentTime - startAt;
 			let ahead = delay.get(participant) ?? humanPrebufferSeconds;
-			const jitterUnderrun = late > 0 && late < 1;
-			if (jitterUnderrun && ahead < humanPrebufferMaxSeconds) {
+			if (late > 0 && late < 1 && ahead < humanPrebufferMaxSeconds) {
 				ahead = Math.min(humanPrebufferMaxSeconds, ahead + humanPrebufferStepSeconds);
 				this.#deps.log(`voice ${participant}: underrun, delay now ${Math.round(ahead * 1000)} ms`);
 			}
@@ -356,21 +364,10 @@ export class SpeechPlayback {
 	/** Ends everything and closes the context (voice mode off). */
 	close(): void {
 		this.#interruptTtsOnly();
-		this.#reference?.disconnect();
-		if (this.#tap) {
-			this.#tap.onaudioprocess = null;
-			this.#tap.disconnect();
-		}
-		this.#tap = undefined;
-		this.#silent?.disconnect();
-		this.#silent = undefined;
 		this.#reference = undefined;
-		this.#humans?.bus.disconnect();
 		this.#humans = undefined;
-		if (this.#audioContext) {
-			this.#audioContext.removeEventListener("statechange", this.#change);
-			this.#deps.system.close(this.#audioContext);
-		}
+		if (this.#audioContext) this.#audioContext.onstatechange = null;
+		void this.#audioContext?.close().catch(() => {});
 		this.#audioContext = undefined;
 	}
 

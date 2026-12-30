@@ -23,6 +23,7 @@ import { ENGINE, PausePreference, type VoiceChoice, VoicePreference, VoiceServic
 import { messages } from "./messages.ts";
 import { playSample, stopSample } from "./page-fetch.ts";
 import { useFailureText } from "./speech-failure.tsx";
+import { sharedPreview } from "./voice/output.ts";
 import { useOutput } from "./voice/use-output.ts";
 
 /** What the section reads of the speech service. */
@@ -71,7 +72,7 @@ function Choices({ voices }: { readonly voices: Voices | null }) {
 	/** Saves `next` (the service's default: null) and plays it when asked. */
 	const save = (next: VoiceChoice | null, play: boolean) => {
 		void action.overlap((ctx) => setChoice(next, ctx));
-		if (play && output !== null) playSample(resolved(voices, next), output);
+		if (play && output !== null) playSample(resolved(voices, next), output && sharedPreview(output));
 	};
 	/** The current choice with `change`, as stored. */
 	const changed = (change: Partial<VoiceChoice>): VoiceChoice => {

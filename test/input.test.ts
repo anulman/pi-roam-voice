@@ -1,61 +1,47 @@
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { playSample, stopSample } from "../page-fetch.ts";
+import type { DuplexClient } from "../voice/duplex-contract.ts";
 import { VoiceEngine } from "../voice/engine.ts";
-import { createDuplex } from "../voice/local-duplex.ts";
-import { standalone } from "../voice/system.ts";
 
-it("streams the replacement microphone after switching to headphones", (t) => start(t, false));
-it("prepares shared playback in the tap and attaches only after the microphone opens", (t) => start(t, true));
+function install(t: TestContext, target: object, key: string, value: unknown) {
+	const original = Object.getOwnPropertyDescriptor(target, key);
+	Object.defineProperty(target, key, { configurable: true, value });
+	t.after(() => {
+		if (original) Object.defineProperty(target, key, original);
+		else Reflect.deleteProperty(target, key);
+	});
+}
 
-it("keeps the exact input through post-grant headphone adjustment and ignores device changes while muted", (t) =>
-	start(t, true, "exact"));
-it("keeps one exact capture if the headphone echo setting already matches", (t) => start(t, true, "matching"));
-it("keeps one exact capture on a speaker", (t) => start(t, true, "speaker"));
-it("stops a mismatched input without a fallback capture", (t) => start(t, true, "mismatch"));
-it("does not retry a refused input", (t) => start(t, true, "denied"));
-it("drops a late capture after stop", (t) => start(t, true, "stop"));
-it("preserves the old exact input if the echo replacement mismatches", (t) => start(t, true, "rollback"));
-async function start(t: TestContext, shared: boolean, scenario?: string) {
-	const secret = "private-device";
-	const logs: string[] = [];
-	t.mock.method(console, "debug", (m: string) => logs.push(m));
-	t.mock.method(console, "error", (m: string) => logs.push(m));
-	t.after(() => assert.doesNotMatch(logs.join(" "), /private-device|Headphones|private-group/));
-	const ids: unknown[] = [];
-	const echo: unknown[] = [];
-
-	function install(target: object, key: string, value: unknown) {
-		const original = Object.getOwnPropertyDescriptor(target, key);
-		Object.defineProperty(target, key, { configurable: true, value });
-		t.after(() => {
-			if (original) Object.defineProperty(target, key, original);
-			else Reflect.deleteProperty(target, key);
-		});
-	}
-	const events: string[] = [];
-	const tracks: Array<{ readyState: string; muted: boolean }> = [];
+function setup(t: TestContext, initialOutput = "Speaker") {
+	const engine = new VoiceEngine(
+		{ address: async () => "/room" },
+		() => undefined,
+		() => ({ voice: "", speed: 1 }),
+		() => {},
+		() => false,
+	);
+	t.after(() => engine.stop());
+	const session = Object.assign(new EventTarget(), { type: "auto" });
+	install(t, navigator, "audioSession", session);
+	let toggle: ((event: { isActivating: boolean }) => void) | null = null;
+	install(t, navigator, "mediaSession", {
+		setMicrophoneActive() {},
+		setActionHandler(action: string, handler: typeof toggle) {
+			if (action === "togglemicrophone") toggle = handler;
+		},
+	});
+	const tracks: Array<EventTarget & { readyState: string; muted: boolean }> = [];
 	const devices = Object.assign(new EventTarget(), {
-		enumerateDevices: async () => [
-			{ kind: "audiooutput", deviceId: "default", label: scenario === "speaker" ? "Speaker" : "Headphones" },
-		],
-		getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
-			ids.push(audio.deviceId);
-			echo.push(audio.echoCancellation);
-
-			events.push("mic");
-			if (scenario === "denied") throw new Error(secret);
-			const deviceId = scenario === "mismatch" || (scenario === "rollback" && ids.length > 1) ? "other" : secret;
+		enumerateDevices: async () => [{ kind: "audiooutput", deviceId: "default", label: initialOutput }],
+		getUserMedia: async () => {
 			const track = Object.assign(new EventTarget(), {
 				readyState: "live",
 				enabled: true,
 				muted: false,
 				applyConstraints: async () => {},
-				getSettings: () => ({
-					deviceId,
-					groupId: "private-group",
-					echoCancellation: scenario === "matching" ? false : undefined,
-				}),
+				getSettings: () => ({}),
 				stop() {
 					this.readyState = "ended";
 				},
@@ -64,49 +50,55 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 			return { getAudioTracks: () => [track], getTracks: () => [track] };
 		},
 	});
-	install(navigator, "mediaDevices", devices);
-	const page = Object.assign(new EventTarget(), { hidden: false, visibilityState: "visible" });
-	install(globalThis, "window", page);
-	install(globalThis, "document", page);
-	install(globalThis, "addEventListener", page.addEventListener.bind(page));
-	install(globalThis, "removeEventListener", page.removeEventListener.bind(page));
-	install(globalThis, "location", { origin: "https://example.invalid" });
+	install(t, navigator, "mediaDevices", devices);
+	const page = new EventTarget();
+	install(t, globalThis, "document", page);
+	install(t, globalThis, "addEventListener", page.addEventListener.bind(page));
+	install(t, globalThis, "removeEventListener", page.removeEventListener.bind(page));
+	install(t, globalThis, "location", { origin: "https://example.invalid" });
 	const node = () => ({ connect() {}, disconnect() {}, gain: { value: 1 } });
-	const input = { ...node(), onaudioprocess: (_event: unknown) => {} };
-	let first = true;
+	type Processor = { onaudioprocess: ((event: unknown) => void) | null };
+	let input: Processor;
+	let reads = 0;
+	const samples = {
+		inputBuffer: {
+			sampleRate: 48000,
+			getChannelData() {
+				reads++;
+				return new Float32Array(1024);
+			},
+		},
+	};
 	install(
+		t,
 		globalThis,
 		"AudioContext",
-		class extends EventTarget {
+		class {
 			state = "running";
 			sampleRate = 48000;
-			createMediaStreamSource = node;
-			createGain = node;
-			createScriptProcessor() {
-				if (!first) return node();
-				first = false;
-				return input;
+			createMediaStreamSource() {
+				return {
+					...node(),
+					connect(processor: Processor) {
+						input = processor;
+					},
+				};
 			}
+			createBuffer = () => ({});
+			createBufferSource = () => ({ ...node(), start() {} });
+			createGain = node;
+			createScriptProcessor = node;
 			async resume() {}
 			async close() {}
 		},
 	);
 	let frames = 0;
-	let welcome = () => {};
-	let disconnect = () => {};
 	install(
+		t,
 		globalThis,
 		"WebSocket",
 		class {
 			static OPEN = 1;
-			onmessage?: (event: { data: string }) => void;
-			onclose?: (event: { code: number; reason: string }) => void;
-			constructor() {
-				const me = { id: "test", connections: 1, role: "owner", connectionId: "connection" };
-				welcome = () =>
-					this.onmessage?.({ data: JSON.stringify({ type: "welcome", room: "room", you: me, members: [me] }) });
-				disconnect = () => this.onclose?.({ code: 1006, reason: "" });
-			}
 			readyState = 1;
 			send(data: unknown) {
 				if (data instanceof Int16Array) frames++;
@@ -114,96 +106,216 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 			close() {}
 		},
 	);
-	const engine = new VoiceEngine(
-		{ address: async () => "/room" },
-		() => undefined,
-		() => ({ voice: "", speed: 1 }),
-		() => {},
-		() => false,
-	);
-	const phases: string[] = [];
-	const captured: (string | undefined)[] = [];
-	if (scenario) {
-		engine.selectedInput = secret;
-		engine.deviceObserver = {
-			refresh: () => events.push("refresh"),
-			captured: (id) => captured.push(id),
-			changed: () => phases.push(engine.devicePhase),
-		};
-	}
-	if (shared)
-		engine.setOutputParticipant({
-			preview: () => assert.fail(),
-			openDuplex(signal) {
-				signal.addEventListener("abort", () => events.push("cancel"));
-				return createDuplex(signal, {
-					...standalone,
-					begin() {
-						events.push("prepare");
-					},
-					attach() {
-						events.push("attach");
-					},
-				});
-			},
-		});
-	try {
-		const started = engine.start({ duplex: true, trusted: true });
-		if (scenario) {
-			assert.deepEqual(events, ["prepare", "refresh", "mic"]);
-			await engine.start();
-			if (scenario === "stop") engine.stop();
-		} else assert.deepEqual(events, shared ? ["prepare", "mic"] : ["mic"]);
-		await started;
+	return {
+		engine,
+		tracks,
+		devices,
+		session,
+		toggle(active: boolean) {
+			assert.ok(toggle);
+			toggle({ isActivating: active });
+		},
+		callback() {
+			const process = input.onaudioprocess;
+			assert.ok(process);
+			return () => process(samples);
+		},
+		counts: () => ({ reads, frames }),
+	};
+}
+
+for (const when of ["at startup", "while listening"]) {
+	it(`streams the replacement microphone after switching to headphones ${when}`, async (t) => {
+		const { engine, tracks, devices, callback, counts } = setup(t, when === "at startup" ? "Headphones" : "Speaker");
+		await engine.start();
 		await setImmediate();
-		assert.deepEqual(
-			ids,
-			ids.map(() => (scenario ? { exact: secret } : undefined)),
-		);
-		if (scenario) {
-			if (["mismatch", "denied", "stop"].includes(scenario)) {
-				assert.equal(ids.length, 1);
-				assert.equal(engine.running, false);
-				assert.deepEqual(phases, ["starting", "stopping", "stopped"]);
-				assert.ok(tracks.every((track) => track.readyState === "ended"));
-				assert.deepEqual(captured, [undefined]);
-				return;
-			}
-			const single = scenario === "matching" || scenario === "speaker";
-			assert.deepEqual(echo, single ? [{ ideal: true }] : [{ ideal: true }, { ideal: false }]);
-			assert.deepEqual(
-				tracks.map((track) => track.readyState),
-				single ? ["live"] : scenario === "rollback" ? ["live", "ended"] : ["ended", "live"],
-			);
-			assert.deepEqual(captured, single || scenario === "rollback" ? [secret] : [secret, secret]);
-			welcome();
-			engine.setMuted(true);
-			devices.enumerateDevices = async () => [];
+		if (when === "while listening") {
+			assert.equal(tracks.length, 1);
+			devices.enumerateDevices = async () => [{ kind: "audiooutput", deviceId: "default", label: "Headphones" }];
 			devices.dispatchEvent(new Event("devicechange"));
 			await setImmediate();
-			assert.ok(engine.muted);
-			assert.equal(ids.length, single ? 1 : 2);
-			disconnect();
-			engine.stop();
-			assert.deepEqual(phases, ["starting", "active", "reconnecting", "stopping", "stopped"]);
-			assert.equal(captured.at(-1), undefined);
-			return;
 		}
-
-		assert.deepEqual(echo, [{ ideal: true }, { ideal: false }]);
-		assert.deepEqual(events, shared ? ["prepare", "mic", "attach", "mic"] : ["mic", "mic"]);
 		assert.deepEqual(
 			tracks.map((t) => t.readyState),
 			["ended", "live"],
 		);
-		const process = () =>
-			input.onaudioprocess({ inputBuffer: { sampleRate: 48000, getChannelData: () => new Float32Array(1024) } });
+		const process = callback();
 		process();
-		assert.equal(frames, 1);
+		assert.deepEqual(counts(), { reads: 1, frames: 1 });
 		tracks[1]!.muted = true;
 		process();
-		assert.equal(frames, 1);
-	} finally {
-		engine.stop();
-	}
+		assert.deepEqual(counts(), { reads: 1, frames: 1 });
+	});
 }
+
+it("releases duplex on permission denial and allows a fresh start", async (t) => {
+	const { engine, session, devices } = setup(t);
+	const capture = devices.getUserMedia;
+	devices.getUserMedia = async () => {
+		throw new DOMException("Denied", "NotAllowedError");
+	};
+	const start = engine.start({ duplex: true });
+	assert.equal(session.type, "play-and-record");
+	await start;
+	assert.equal(engine.phase, "error");
+	assert.equal(engine.running, false);
+	assert.equal(session.type, "auto");
+	devices.getUserMedia = capture;
+	await engine.start();
+	assert.ok(engine.running);
+});
+
+it("ignores a duplicate start and stops a late microphone without touching its replacement", async (t) => {
+	const { engine, tracks, devices, callback, counts } = setup(t);
+	const capture = devices.getUserMedia;
+	const permission = Promise.withResolvers<void>();
+	devices.getUserMedia = async () => {
+		await permission.promise;
+		return capture();
+	};
+	const first = engine.start();
+	const duplicate = engine.start();
+	engine.stop();
+	devices.getUserMedia = capture;
+	await engine.start();
+	permission.resolve();
+	await Promise.all([first, duplicate]);
+	await setImmediate();
+	assert.deepEqual(
+		tracks.map((t) => t.readyState),
+		["live", "ended"],
+	);
+	const process = callback();
+	process();
+	assert.deepEqual(counts(), { reads: 1, frames: 1 });
+});
+
+for (const exposesState of [false, true]) {
+	it(`waits for fresh input on headset return ${exposesState ? "with" : "without"} audio session state`, async (t) => {
+		const { engine, session, tracks, toggle, callback, counts } = setup(t);
+		if (exposesState) Object.assign(session, { state: "active" });
+		await engine.start({ duplex: true });
+		await setImmediate();
+		const track = tracks[0]!;
+		const old = callback();
+		toggle(false);
+		track.muted = true;
+		track.dispatchEvent(new Event("mute"));
+		assert.ok(engine.muted);
+		assert.equal(session.type, exposesState ? "auto" : "play-and-record");
+		toggle(true);
+		track.muted = false;
+		track.dispatchEvent(new Event("unmute"));
+		old();
+		assert.ok(engine.muted);
+		assert.deepEqual(counts(), { reads: 0, frames: 0 });
+		const fresh = callback();
+		fresh();
+		assert.ok(!engine.muted);
+		assert.deepEqual(counts(), { reads: 1, frames: 1 });
+		engine.stop();
+		fresh();
+		assert.deepEqual(counts(), { reads: 1, frames: 1 });
+		assert.equal(session.type, "auto");
+		assert.deepEqual(
+			tracks.map((t) => t.readyState),
+			["ended"],
+		);
+	});
+}
+
+it("unlocks each sample in the tap but plays only the latest response", async (t) => {
+	const first = Promise.withResolvers<Response>();
+	const started: string[] = [];
+	let resumes = 0;
+	let closed = 0;
+	t.after(stopSample);
+	install(t, globalThis, "localStorage", { getItem: () => null });
+	const fetchSample = t.mock.fn(async () => new Response("second"));
+	fetchSample.mock.mockImplementationOnce(() => first.promise);
+	install(t, globalThis, "fetch", fetchSample);
+	install(
+		t,
+		globalThis,
+		"AudioContext",
+		class {
+			async resume() {
+				resumes++;
+			}
+			async close() {
+				closed++;
+			}
+			async decodeAudioData(bytes: ArrayBuffer) {
+				return new TextDecoder().decode(bytes);
+			}
+			createBufferSource() {
+				return {
+					buffer: "",
+					connect() {},
+					start() {
+						started.push(this.buffer);
+					},
+					stop() {},
+				};
+			}
+		},
+	);
+	playSample({ voice: "one", speed: 1 });
+	assert.equal(resumes, 1);
+	playSample({ voice: "two", speed: 1 });
+	assert.equal(resumes, 2);
+	assert.equal(closed, 1);
+	first.resolve(new Response("late"));
+	await setImmediate();
+	assert.deepEqual(started, ["second"]);
+	stopSample();
+	assert.equal(closed, 2);
+});
+
+it("ignores a stopped audio session when another one starts", async (t) => {
+	const sessions: { signal: AbortSignal; client: DuplexClient }[] = [];
+	const room = Promise.withResolvers<string>();
+	const engine = new VoiceEngine(
+		{ address: () => room.promise },
+		() => undefined,
+		() => ({ voice: "", speed: 1 }),
+		() => {},
+		() => false,
+		undefined,
+		{
+			openDuplex: (signal) => ({
+				muted: false,
+				inputRequested: true,
+				speaking: false,
+				echoCancellation: true,
+				policyGuard: () => () => {},
+				dispatch() {},
+				async start(client) {
+					sessions.push({ signal, client });
+				},
+			}),
+			async preview() {
+				assert.fail("unexpected preview");
+			},
+		},
+	);
+	t.after(() => engine.stop());
+	const page = new EventTarget();
+	install(t, globalThis, "document", page);
+	install(t, globalThis, "addEventListener", page.addEventListener.bind(page));
+	install(t, globalThis, "removeEventListener", page.removeEventListener.bind(page));
+	await engine.start();
+	engine.stop();
+	await engine.start();
+	const [old, current] = sessions;
+	assert.ok(old?.signal.aborted);
+	assert.ok(current && !current.signal.aborted);
+	old.client.emit({ type: "blocked" });
+	assert.equal(engine.audioBlocked, false);
+	current.client.emit({ type: "blocked" });
+	assert.equal(engine.audioBlocked, true);
+	old.client.emit({ type: "ready" });
+	assert.equal(engine.audioBlocked, true);
+	current.client.emit({ type: "ready" });
+	assert.equal(engine.audioBlocked, false);
+});

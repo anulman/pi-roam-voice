@@ -19,6 +19,7 @@ export function requestDuplex(target?: Session): (() => void) | undefined {
 		if (!session) return;
 		claimed = undefined;
 		if (owners.get(session) !== restore) return;
+		owners.delete(session);
 		try {
 			if (session.type === "play-and-record") session.type = "auto";
 		} catch {}
@@ -37,181 +38,28 @@ export function requestDuplex(target?: Session): (() => void) | undefined {
 	return undefined;
 }
 
-const trackLeadMs = 1000;
-const headsetWindowMs = 12000;
-export class HeadsetDuplex {
-	#pending?: {
-		session: Session;
-		release: () => void;
-		track: MediaStreamTrack;
-		start: number;
-		explicit: boolean;
-		playback: boolean;
-		lifetime: AbortController;
-	};
-	cancel = () => {
-		const pending = this.#pending;
-		this.#pending = undefined;
-		if (!pending) return;
-		pending.lifetime.abort();
-		try {
-			const { session, release, playback } = pending;
-			if (playback && audioSession() === session && owners.get(session) === release && session.type === "playback")
-				session.type = "auto";
-		} catch {}
-	};
-	mute(
-		track: MediaStreamTrack | undefined,
-		release: (() => void) | undefined,
-		lease: AbortSignal | undefined,
-		explicit: boolean,
-	) {
-		const prior = this.#pending;
-		if (prior) {
-			const age = Date.now() - prior.start;
-			if (explicit && !prior.explicit && prior.track === track && age >= 0 && age < trackLeadMs)
-				prior.explicit = true;
-			else this.cancel();
-			if (!release || this.#pending) return;
-		}
-		if (!release || !track || track.readyState !== "live" || !track.enabled || lease?.aborted) return;
-		try {
-			const session = audioSession();
-			if (
-				!session ||
-				owners.get(session) !== release ||
-				session.type !== "play-and-record" ||
-				session.state !== "active" ||
-				!session.addEventListener
-			)
-				return;
-			const lifetime = new AbortController();
-			const options = { signal: lifetime.signal };
-			this.#pending = {
-				session,
-				release,
-				track,
-				start: Date.now(),
-				explicit,
-				playback: false,
-				lifetime,
-			};
-			const timer = setTimeout(() => {
-				if (!this.#pending?.playback) this.cancel();
-			}, headsetWindowMs);
-			lifetime.signal.addEventListener("abort", () => clearTimeout(timer));
-			lease?.addEventListener("abort", this.cancel, options);
-			session.addEventListener(
-				"statechange",
-				() => {
-					if (session.state !== "active" || session.type !== (this.#pending?.playback ? "playback" : "auto"))
-						this.cancel();
-				},
-				options,
-			);
-		} catch {
-			this.cancel();
-		}
-	}
-	playback() {
-		const pending = this.#pending;
-		if (!pending?.explicit || pending.playback) return;
-		const { session, release, track } = pending;
-		try {
-			if (
-				audioSession() !== session ||
-				owners.get(session) !== release ||
-				session.state !== "active" ||
-				(session.type !== "play-and-record" && session.type !== "auto") ||
-				!track.enabled ||
-				track.readyState !== "live" ||
-				navigator.mediaSession?.playbackState === "paused"
-			)
-				return;
-			pending.playback = true;
-			session.type = "playback";
-			pending.playback = session.type === "playback";
-		} catch {
-			this.cancel();
-		}
-	}
-	get playbackSignal() {
-		return this.playing ? this.#pending?.lifetime.signal : undefined;
-	}
-	get playing() {
-		const pending = this.#pending;
-		if (!pending?.playback) return false;
-		try {
-			const { session, release, track } = pending;
-			return (
-				track.readyState === "live" &&
-				track.enabled &&
-				audioSession() === session &&
-				owners.get(session) === release &&
-				session.state === "active" &&
-				session.type === "playback"
-			);
-		} catch {
-			return false;
-		}
-	}
-	take(track: MediaStreamTrack | undefined) {
-		const pending = this.#pending;
-		const playback = this.playing;
-		this.cancel();
-		if (!pending?.explicit || track !== pending.track || track.readyState !== "live" || !track.enabled || track.muted)
-			return;
-		const age = Date.now() - pending.start;
-		if (age < 0 || (pending.playback ? !playback : age >= headsetWindowMs)) return;
-		try {
-			const session = audioSession();
-			if (
-				session === pending.session &&
-				owners.get(session) === pending.release &&
-				session.type === "auto" &&
-				(!pending.playback || navigator.mediaSession?.playbackState !== "paused") &&
-				session.state === "active"
-			)
-				return requestDuplex(session);
-		} catch {}
-	}
-}
-
-export function keepDuplex(
-	release: () => void,
-	track: MediaStreamTrack,
-	end: () => void,
-	lease: AbortSignal | undefined,
-	headset: boolean,
-) {
+export function keepDuplex(release: () => void, track: MediaStreamTrack, end: () => void) {
 	const lifetime = new AbortController();
 	try {
 		const session = audioSession();
 		if (
-			lease?.aborted ||
 			!session?.addEventListener ||
 			owners.get(session) !== release ||
 			session.type !== "play-and-record" ||
+			"state" in session ||
 			track.muted
 		)
 			return;
 		const same = currentPolicy();
 		const valid = () => {
 			try {
-				return (
-					same() &&
-					!lease?.aborted &&
-					track.readyState === "live" &&
-					track.enabled &&
-					(headset ? !("state" in session) : !!lease && session.state === "active" && !track.muted)
-				);
+				return same() && !("state" in session) && track.readyState === "live" && track.enabled;
 			} catch {
 				return false;
 			}
 		};
 		if (!valid()) return;
 		const { signal } = lifetime;
-		lease?.addEventListener("abort", end, { signal });
 		session.addEventListener(
 			"statechange",
 			() => {
@@ -219,7 +67,7 @@ export function keepDuplex(
 			},
 			{ signal },
 		);
-		const held = { lifetime, valid, headset, expectMute: headset };
+		const held = { lifetime, valid, expectMute: true };
 		track.addEventListener(
 			"unmute",
 			() => {

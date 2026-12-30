@@ -1,4 +1,3 @@
-import { inspect } from "./debug-web.ts";
 // Voice mode on the page: the microphone beside Send in every session's composer and its line under the composer, the
 // Voice section of the person's own settings, the Speech service's look and Settings part, the speech service tools'
 // switches, and the texts.
@@ -9,6 +8,7 @@ import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { SPEECH_SWITCHES, SpeechKind, SpeechToolsKind } from "./contract.ts";
+import { inspect } from "./debug-web.ts";
 import { MicIcon } from "./icons.tsx";
 import { messages } from "./messages.ts";
 import { voicePlugin } from "./plugin.ts";

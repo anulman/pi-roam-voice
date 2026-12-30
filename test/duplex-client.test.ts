@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { DuplexClient, DuplexCommand, DuplexDriver } from "../voice/duplex-contract.ts";
+import type { DuplexClient, DuplexCommand, DuplexDriver } from "../voice/audio-contract.ts";
 import { VoiceEngine } from "../voice/engine.ts";
-import { preview } from "../voice/local-duplex.ts";
-import type { OutputParticipant } from "../voice/output.ts";
-import { standalone } from "../voice/system.ts";
+import { type OutputParticipant, sharedPreview } from "../voice/output.ts";
 
 it("keeps pending setup, capture, mute and revocation on the verified participant", async (t) => {
 	const page = Object.assign(new EventTarget(), { visibilityState: "visible", hidden: false });
@@ -86,48 +84,27 @@ it("keeps pending setup, capture, mute and revocation on the verified participan
 	assert.deepEqual(events, ["prepare", "probe", "start", "mute"]);
 });
 
-it("routes a preview through the authorized destination and disconnects on revoke", async () => {
-	const life = new AbortController();
-	const played = Promise.withResolvers<void>();
-	const destination = {};
-	let connected = false,
-		closed = false;
-	const context = {
-		async decodeAudioData() {
-			return {};
+it("hands the preview to Audio in the tap and stops a late sample on the same signal", async () => {
+	const owner = new AbortController();
+	const sample = Promise.withResolvers<ArrayBuffer>();
+	const order: string[] = [];
+	const preview = sharedPreview({
+		openDuplex: () => assert.fail("preview opened the microphone"),
+		async preview(signal, source) {
+			order.push("preview");
+			assert.equal(signal, owner.signal);
+			assert.equal(source, sample.promise);
+			await source;
+			if (!signal.aborted) order.push("play");
 		},
-		createBufferSource() {
-			return {
-				connect(node: unknown) {
-					assert.equal(node, destination);
-					connected = true;
-				},
-				disconnect() {
-					connected = false;
-				},
-				start() {
-					played.resolve();
-				},
-			};
-		},
-	} as unknown as AudioContext;
-	const done = preview(
-		life.signal,
-		{
-			...standalone,
-			capture: () => assert.fail(),
-			context: () => context,
-			destination: () => destination as AudioNode,
-			resume: async () => {},
-			close: () => {
-				closed = true;
-			},
-		},
-		Promise.resolve(new ArrayBuffer(1)),
-	);
-	await played.promise;
-	assert.ok(connected);
-	life.abort();
+	});
+	const done = preview.preview(owner.signal, () => {
+		order.push("request");
+		return sample.promise;
+	});
+	assert.deepEqual(order, ["request", "preview"]);
+	owner.abort();
+	sample.resolve(new ArrayBuffer(1));
 	await done;
-	assert.ok(!connected && closed);
+	assert.deepEqual(order, ["request", "preview"]);
 });

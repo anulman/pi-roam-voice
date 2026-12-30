@@ -1,5 +1,4 @@
 import { currentPolicy } from "./duplex.ts";
-import type { DiagnosticSink } from "./duplex-contract.ts";
 
 const action = "togglemicrophone" as MediaSessionAction;
 type Observer = (muted: boolean) => void;
@@ -56,36 +55,22 @@ export function available(track: MediaStreamTrack | undefined) {
 
 export class HeadsetActivation {
 	#pending?: AbortController;
-	#join?: () => void;
-	get pending() {
-		return !!this.#pending;
-	}
-	rejoin() {
-		this.#join?.();
-	}
 	cancel = () => {
-		this.#join = undefined;
 		this.#pending?.abort();
 		this.#pending = undefined;
 	};
-	pair(
-		track: MediaStreamTrack,
-		lease: AbortSignal | undefined,
-		commit: (valid: () => boolean) => void,
-		trace?: DiagnosticSink,
-	) {
+	pair(track: MediaStreamTrack, commit: (valid: () => boolean) => void) {
 		this.cancel();
-		if (lease?.aborted || observers.size !== 1 || !track.enabled || track.readyState !== "live") return;
+		if (observers.size !== 1 || !track.enabled || track.readyState !== "live") return;
 		try {
 			const session = audioSession(),
 				epoch = generation;
 			const pending = new AbortController();
 			this.#pending = pending;
 			const options = { signal: pending.signal };
-			lease?.addEventListener("abort", this.cancel, options);
 			track.addEventListener("mute", this.cancel, options);
 			track.addEventListener("ended", this.cancel, options);
-			let policy = currentPolicy();
+			const policy = currentPolicy();
 			const valid = () =>
 				this.#pending === pending &&
 				epoch === generation &&
@@ -102,14 +87,10 @@ export class HeadsetActivation {
 			const ready = () => {
 				if (this.#pending !== pending) return;
 				if (!valid() || !available(track)) return this.cancel();
-				trace?.(this.#join ? "voice.activate.rejoin" : "voice.track-ready");
-				this.#join = ready;
 				commit(valid);
-				if (lease) policy = currentPolicy();
 			};
 			if (!valid()) return this.cancel();
 			if (!track.muted) return ready();
-			trace?.("voice.activate.wait-track");
 			track.addEventListener("unmute", ready, { ...options, once: true });
 		} catch {
 			this.cancel();

@@ -1,39 +1,73 @@
+import type { DuplexClient as AudioClient, DuplexDriver as AudioDriver, DiagnosticSink } from "./audio-contract.ts";
 import type { ProviderDevices } from "./devices.ts";
 import type { DuplexDriver } from "./duplex-contract.ts";
-import { createDuplex } from "./local-duplex.ts";
-import { standalone } from "./system.ts";
+import type { VoiceMedia } from "./media.ts";
+import type { Monitor } from "./room-proof.ts";
 
 export type OutputParticipant = {
 	readonly continuity?: { readonly state: "live" | "held" | "closed"; subscribe(listener: () => void): () => void };
-	monitor?(signal: AbortSignal, proof: import("./room-proof.ts").Monitor): void;
+	monitor?(signal: AbortSignal, proof: Monitor): void;
 	devices?: ProviderDevices;
-	openDuplex(signal: AbortSignal): DuplexDriver;
+	openDuplex(signal: AbortSignal): AudioDriver;
 	preview(owner: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;
 };
 
-export class OutputParticipation {
-	participant?: OutputParticipant | null;
-	#owner?: AbortController;
-	driver?: DuplexDriver;
+export function sharedPreview(participant: OutputParticipant): Pick<VoiceMedia, "preview"> {
+	return { preview: (signal, load) => participant.preview(signal, load()) };
+}
+
+type Callbacks = Pick<AudioClient, "trace" | "transport"> & {
+	revoked(): void;
+	captured(id?: string): void;
+	inputReady(trace: DiagnosticSink): void;
+	stalled(): void;
+};
+
+type Lease = { owner: AbortController; driver: AudioDriver };
+
+export class ManagedMedia implements VoiceMedia {
+	readonly participant: OutputParticipant;
+	readonly #callbacks: Callbacks;
+	readonly preview: VoiceMedia["preview"];
+	#pending?: Lease;
 	#timer?: ReturnType<typeof setTimeout>;
-	async probe(inputId: string) {
-		const driver = this.driver ?? this.#open();
+	#active?: AudioDriver;
+
+	constructor(participant: OutputParticipant, callbacks: Callbacks) {
+		this.participant = participant;
+		this.#callbacks = callbacks;
+		this.preview = sharedPreview(participant).preview;
+	}
+	get active() {
+		return this.#active;
+	}
+	#open(): Lease {
+		if (this.#pending) return this.#pending;
+		const owner = new AbortController();
 		try {
-			await driver.probe(inputId);
-		} finally {
-			if (driver === this.driver && !this.#timer && !this.#started) this.cancel();
+			const driver = this.participant.openDuplex(owner.signal);
+			driver.signal.throwIfAborted();
+			return { owner, driver };
+		} catch (error) {
+			owner.abort();
+			throw error;
 		}
 	}
-	#started = false;
-	start() {
-		this.#started = true;
-		return this.#open();
+	async probe(inputId: string) {
+		const lease = this.#open();
+		this.#pending = lease;
+		try {
+			await lease.driver.probe(inputId);
+		} finally {
+			if (this.#pending === lease && !this.#timer) this.cancel();
+		}
 	}
 	prepare(trusted: boolean) {
 		this.cancel();
-		if (!trusted || !this.participant || document.visibilityState !== "visible") return;
+		if (!trusted || document.visibilityState !== "visible") return;
 		try {
-			this.#open().prepare(true);
+			this.#pending = this.#open();
+			this.#pending.driver.prepare(true);
 			this.#timer = setTimeout(this.cancel, 10000);
 			document.addEventListener("visibilitychange", this.cancel);
 			window.addEventListener("pagehide", this.cancel);
@@ -41,31 +75,75 @@ export class OutputParticipation {
 			this.cancel();
 		}
 	}
-	#clear() {
-		if (!this.#timer) return;
-		clearTimeout(this.#timer);
-		this.#timer = undefined;
-		document.removeEventListener("visibilitychange", this.cancel);
-		window.removeEventListener("pagehide", this.cancel);
-	}
-	#open() {
-		this.#clear();
-		if (this.participant === null) throw new DOMException("Audio unavailable", "InvalidStateError");
-		if (this.driver) return this.driver;
-		const controller = new AbortController();
-		this.#owner = controller;
-		this.driver = this.participant
-			? this.participant.openDuplex(controller.signal)
-			: createDuplex(controller.signal, standalone);
-		this.driver.signal.throwIfAborted();
-		return this.driver;
+	#take() {
+		const lease = this.#pending;
+		this.#pending = undefined;
+		if (this.#timer) {
+			clearTimeout(this.#timer);
+			this.#timer = undefined;
+			document.removeEventListener("visibilitychange", this.cancel);
+			window.removeEventListener("pagehide", this.cancel);
+		}
+		return lease;
 	}
 	cancel = () => {
-		this.#clear();
-		this.driver = undefined;
-		this.#started = false;
-		const owner = this.#owner;
-		this.#owner = undefined;
-		owner?.abort();
+		this.#take()?.owner.abort();
 	};
+	openDuplex(signal: AbortSignal): DuplexDriver {
+		signal.throwIfAborted();
+		const { driver, owner } = this.#take() ?? this.#open();
+		const callbacks = this.#callbacks;
+		this.#active = driver;
+		signal.addEventListener(
+			"abort",
+			() => {
+				this.#active = undefined;
+				owner.abort();
+			},
+			{ once: true },
+		);
+		driver.signal.throwIfAborted();
+		driver.signal.addEventListener("abort", callbacks.revoked, { once: true, signal });
+		return {
+			get muted() {
+				return driver.muted;
+			},
+			get speaking() {
+				return driver.speaking;
+			},
+			get inputRequested() {
+				return driver.inputRequested;
+			},
+			get echoCancellation() {
+				return driver.echoCancellation;
+			},
+			policyGuard: () => driver.policyGuard(),
+			dispatch(command) {
+				if (!driver.signal.aborted && command.type !== "check" && command.type !== "visibility")
+					driver.dispatch(command);
+			},
+			start: (client) =>
+				driver.start(
+					{
+						trace: callbacks.trace,
+						transport: callbacks.transport,
+						emit(event) {
+							if (signal.aborted || driver.signal.aborted) return;
+							switch (event.type) {
+								case "input-ready":
+									return callbacks.inputReady(event.trace);
+								case "captured":
+									return callbacks.captured(driver.capturedInput);
+								case "stall":
+									return callbacks.stalled();
+								default:
+									client.emit(event);
+							}
+						},
+					},
+					this.inputId,
+				),
+		};
+	}
+	inputId = "";
 }

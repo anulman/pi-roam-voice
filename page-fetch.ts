@@ -4,10 +4,8 @@
 import { reportError, SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import type { ResolvedVoice } from "./choice.ts";
 import { LOG_PATH, SAMPLE_PATH } from "./contract.ts";
-import { preview } from "./voice/local-duplex.ts";
-import type { OutputParticipant } from "./voice/output.ts";
+import { localMedia, type VoiceMedia } from "./voice/media.ts";
 import type { LogBatch } from "./voice/protocol.ts";
-import { standalone } from "./voice/system.ts";
 
 /** The headers that sign a request in as the page's person. */
 function signedIn(): Record<string, string> {
@@ -15,9 +13,11 @@ function signedIn(): Record<string, string> {
 	return token === "" ? {} : { Authorization: `Bearer ${token}` };
 }
 
+/** The sample playing now, stopped by the next. */
 let playing: AbortController | undefined;
 
-export function playSample(voice: ResolvedVoice, output?: OutputParticipant) {
+/** Plays `voice`'s sample (the one before stopped); call in a tap, so the browser lets it play. */
+export function playSample(voice: ResolvedVoice, media: Pick<VoiceMedia, "preview"> = localMedia): void {
 	stopSample();
 	const mine = new AbortController();
 	playing = mine;
@@ -26,22 +26,22 @@ export function playSample(voice: ResolvedVoice, output?: OutputParticipant) {
 		speed: String(voice.speed),
 		language: voice.language ?? "en",
 	});
-
-	const { signal } = mine;
-	const bytes = fetch(`${SAMPLE_PATH}?${query}`, { headers: signedIn(), signal }).then((reply) => {
-		if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-		return reply.arrayBuffer();
-	});
-	const play = output ? output.preview(signal, bytes) : preview(signal, standalone, bytes);
-	void play
+	void media
+		.preview(mine.signal, async () => {
+			const reply = await fetch(`${SAMPLE_PATH}?${query}`, { headers: signedIn(), signal: mine.signal });
+			if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
+			return reply.arrayBuffer();
+		})
 		.catch((error: unknown) => {
-			if (!signal.aborted) reportError("badlogic.voice: a voice's sample", error);
+			if (!mine.signal.aborted) reportError("badlogic.voice: a voice's sample", error);
 		})
 		.finally(() => {
 			if (playing === mine) stopSample();
 		});
 }
-export function stopSample() {
+
+/** Stops the sample playing, if any. */
+export function stopSample(): void {
 	playing?.abort();
 	playing = undefined;
 }

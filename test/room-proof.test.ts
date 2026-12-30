@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { bindDiagnosticSink } from "../diagnostics.ts";
-import type { DuplexClient } from "../voice/duplex-contract.ts";
+import type { DuplexClient } from "../voice/audio-contract.ts";
 import { VoiceEngine } from "../voice/engine.ts";
 import { type Monitor, prefix } from "../voice/room-proof.ts";
 import { PendingTranscripts } from "../voice/transcripts.ts";
@@ -27,7 +27,7 @@ class Room {
 }
 const self = { id: "test", role: "owner", connections: 1 };
 const welcome = { type: "welcome", room: "fixture", you: { ...self, connectionId: "one" }, members: [self] };
-async function open(t: TestContext) {
+function setup(t: TestContext) {
 	const page = Object.assign(new EventTarget(), { visibilityState: "visible", hidden: false });
 	let room!: Room, proof!: Monitor, client!: DuplexClient;
 	for (const [name, value] of Object.entries({
@@ -85,6 +85,8 @@ async function open(t: TestContext) {
 				},
 				dispatch(command) {
 					events.push(command.type);
+					if (command.type === "cancel" && events.includes("agent"))
+						client.emit({ type: "ignore-until", value: Date.now() + 500 });
 					if (command.type === "mute") muted = command.muted;
 				},
 				policyGuard() {
@@ -93,9 +95,33 @@ async function open(t: TestContext) {
 			};
 		},
 	});
-	await engine.start();
-	await Promise.resolve();
-	room.event(welcome);
+	async function start() {
+		await engine.start();
+		await Promise.resolve();
+		room.event(welcome);
+		return { engine, room, proof, client, events, page, start };
+	}
+	return start();
+}
+
+it("sends the first microphone frame after stopping and immediately restarting during managed speech", async (t) => {
+	t.mock.method(Date, "now", () => 10000);
+	const { engine, room, events, start } = await setup(t);
+	room.event({ type: "tts_start", id: "id", sampleRate: 22050 });
+	room.event(new Uint8Array([1, 2, 105, 100, 0, 64, 0, 0]).buffer);
+	assert.deepEqual(events, ["start", "agent"]);
+	engine.stop();
+	const next = await start();
+	next.client.emit({ type: "input", rate: 48000, samples: new Float32Array(1024).fill(0.05) });
+	const frame: unknown = next.room.sent.at(-1);
+	engine.stop();
+	assert.ok(frame instanceof Int16Array);
+	assert.equal(frame.byteLength, 682);
+	assert.deepEqual(events, ["start", "agent"]);
+});
+
+async function open(t: TestContext) {
+	const { engine, room, proof, client, events, page } = await setup(t);
 	assert.deepEqual(room.sent, [`${prefix}enroll`]);
 	assert.equal(proof.hold(), false);
 	room.event(`${prefix}ready`);

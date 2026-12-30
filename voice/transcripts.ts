@@ -141,7 +141,6 @@ export class PendingTranscripts {
 
 	clear(): void {
 		this.#generation++;
-		this.#stop = undefined;
 		clearTimeout(this.#retry);
 		clearTimeout(this.#carryTimer);
 		this.#carried.length = 0;
