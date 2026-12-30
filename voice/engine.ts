@@ -7,11 +7,7 @@
 // Transcripts wait in order until the conversation accepted them (transcripts.ts), so a link that drops for a while
 // loses none.
 //
-// The audio pipeline is pibot's (badlogic/pibot src/client at 2ef6b69), ported as a unit: its microphone constraints
-// (applied again after getUserMedia), a microphone AudioContext of its own, the playback stream with its voice chain
-// and reference tap (playback.ts), its input blocking (0 while speech starts, 500 ms after it ends or is cancelled), and
-// its barge-in detector and state transitions (barge-in.ts). Only the backend is p2's: the conversation instead of
-// pibot's server, and the room's speech instead of pibot's TTS frames.
+// Speech processing adapted from badlogic/pibot src/client at 2ef6b69.
 //
 // Barge-in is pibot's detector, while the agent's speech plays (policy.ts): the microphone is buffered, not streamed;
 // sound the playback does not explain streams the speaker from a second before, while the agent goes on speaking.
@@ -22,26 +18,18 @@
 // What happens is also logged to the server (`sendLog`, batched): a phone's console is out of reach.
 //
 // Ported from p2's voice plugin (apps/p2/plugins/voice/engine.ts) by way of the game lab's copy: the room's address is
-// a single-use one asked for at each connect, the conversation is followed through the page's `overlap`. Added for
-// phones: the playback context is made and unlocked right after the microphone opened (never before it: see `start`),
-// and coming back to the page (a locked screen, another app) takes the screen's wake lock again and resumes the audio,
-// or asks for a tap where the browser holds it back. Added against echoes: the agent's own speech heard back is
-// dropped also when its transcript arrives just after the speech ended, and when recognition heard it a little
-// differently (`interruption.ts`, `isEcho`).
+// a single-use one asked for at each connect.
 
 import { type Watchable, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { Action, ConversationView } from "@earendil-works/pi-roam/v1/web";
-import { type DiagnosticSink, VoiceDiagnostics } from "../diagnostics.ts";
+import { type DiagnosticSink, isDiagnosticCode, VoiceDiagnostics } from "../diagnostics.ts";
 import { responses } from "./answers.ts";
 import { BargeInDetector, type BargeInPhase, Pcm16kResampler } from "./barge-in.ts";
 import type { DevicePhase } from "./devices.ts";
-import { HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
-import { DuplexTransition } from "./duplex-transition.ts";
+import type { DuplexEvent } from "./duplex-contract.ts";
 import { ECHO_TAIL_MS, Interruption } from "./interruption.ts";
-import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
 import { type OutputParticipant, OutputParticipation } from "./output.ts";
-import { SpeechPlayback } from "./playback.ts";
-import { bargeInPhase, echoCancellationFor } from "./policy.ts";
+import { bargeInPhase } from "./policy.ts";
 import {
 	AGENT_AUDIO,
 	HUMAN_AUDIO,
@@ -121,16 +109,6 @@ export type VoiceSettings = { voice: string; speed: number; language?: string };
 const targetSttSampleRate = 16000;
 /** The room's largest microphone frame: 16000 bytes of PCM16. */
 const MAX_MIC_SAMPLES = 8000;
-type ExtendedMicAudioConstraints = MediaTrackConstraints & { latency?: ConstrainDouble };
-/** pibot's microphone constraints; the echo canceller off for headphones (`echoCancellationFor`). */
-const micAudioConstraints = (echoCancellation: boolean): ExtendedMicAudioConstraints => ({
-	echoCancellation: { ideal: echoCancellation },
-	noiseSuppression: { ideal: false },
-	autoGainControl: { ideal: false },
-	channelCount: { ideal: 1 },
-	sampleRate: { ideal: 48000 },
-	latency: { ideal: 0.02 },
-});
 /** How often the microphone's levels go to the voice log: while the agent's speech plays, and while someone speaks. */
 const LEVELS_MS = 1000;
 /** How often while nothing louder than the floor is heard and nothing plays. */
@@ -142,8 +120,6 @@ const SPEAK_TIMEOUT_MS = 120_000;
  * pending, and an answer committed at once can bring more: each refused sentence was a gap in the speech.
  */
 const MAX_IN_ROOM = 8;
-/** How long `AudioContext.resume()` may take before the audio counts as blocked (it stays pending without a gesture). */
-const RESUME_WAIT_MS = 1500;
 /** How long, and how many of, the sentences asked of the room count for the echo check. */
 const SPOKEN_KEPT_MS = 60_000;
 const SPOKEN_KEPT = 40;
@@ -178,9 +154,6 @@ function remember(set: Set<string>, key: string): void {
 		set.delete(old);
 	}
 }
-
-/** A function, so that TypeScript does not keep a state narrowed across an `await`. */
-const isRunning = (context: AudioContext): boolean => context.state === "running";
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -227,15 +200,13 @@ export class VoiceEngine {
 	readonly #sendLog: ((batch: LogBatch) => Promise<void>) | undefined;
 	readonly diagnostics = new VoiceDiagnostics();
 	#running = false;
-	#micStream: MediaStream | undefined;
 	selectedInput = "";
-	#inputId?: string;
 	#devicePhase: DevicePhase = "stopped";
 	get devicePhase() {
 		return this.#devicePhase;
 	}
 	get capturedInput() {
-		return this.#micStream?.getAudioTracks()[0]?.getSettings()?.deviceId;
+		return this.#output.driver?.capturedInput;
 	}
 	deviceObserver?: { refresh(): void; changed(): void; captured(id?: string): void };
 	#phaseChanged(phase: DevicePhase) {
@@ -244,27 +215,30 @@ export class VoiceEngine {
 		this.deviceObserver?.changed();
 	}
 	readonly #output = new OutputParticipation();
-	setOutputParticipant(participant: OutputParticipant | undefined) {
-		this.#output.set(participant);
+	setOutputParticipant(participant: OutputParticipant | null | undefined) {
+		if (this.#output.participant === participant) return;
+		this.stop();
+		this.#output.participant = participant;
+	}
+	get outputReady() {
+		return this.#output.participant !== null;
+	}
+	get managed() {
+		return !!this.#output.participant;
+	}
+	probeInput() {
+		return this.#output.probe(this.selectedInput);
 	}
 	prepareOutput(trusted: boolean) {
-		if (!this.#running) this.#output.begin(trusted, true);
+		if (!this.#running) this.#output.prepare(trusted);
 	}
 	cancelPreparation() {
 		if (!this.#running) this.#output.cancel();
 	}
 
-	#restoreAudio: (() => void) | undefined;
-	/** Whether the microphone runs with the browser's echo canceller (off while the output is headphones). */
-	#echoCancellation = true;
-	/** The microphone being reopened for another output, so device changes reopen it one after another. */
-	#reopening: Promise<void> = Promise.resolve();
 	/** When the microphone's levels were last taken, and last logged while quiet. */
 	#levelsTaken = 0;
 	#quietLogged = 0;
-	#micAudioContext: AudioContext | undefined;
-	#micSource: MediaStreamAudioSourceNode | undefined;
-	#micProcessor: ScriptProcessorNode | undefined;
 	#socket: WebSocket | undefined;
 	#reconnect: ReturnType<typeof setTimeout> | undefined;
 	#wakeLock: WakeLockSentinel | undefined;
@@ -294,7 +268,7 @@ export class VoiceEngine {
 		},
 		dropStream: () => {
 			this.#bargeInDetector.resetStreaming();
-			if (!this.#muted) this.#send({ type: "reset" });
+			if (!this.muted) this.#send({ type: "reset" });
 			this.#update();
 		},
 		log: (message) => this.#log(message),
@@ -332,45 +306,53 @@ export class VoiceEngine {
 	#me: string | undefined;
 	#ownerRoom?: string;
 	#awaitingOwner = false;
-	/** The microphone is muted (each start begins unmuted). */
-	#muted = false;
-	#deviceMuted = false;
 	#capture = 0;
-	#unobserve?: () => void;
-	readonly #activation = new HeadsetActivation();
-	#joining = false;
 	/** This person's pause before an utterance ends (seconds), sent to the room. */
 	#pause: number | undefined;
-	readonly #playback = new SpeechPlayback({
-		beforeResume: () => this.#output.beforeResume(false),
-		log: (message) => this.#log(message),
-		setMicInputBlockedUntil: (time) => {
-			this.#ignoreMicUntil = time;
-		},
-		onSpeakingChange: () => {
-			// Speech starting or ending: its echo may still be heard for a moment after.
-			this.#spokeAt = Date.now();
-			this.#update();
-		},
-		onPlaybackAudio: (samples, sampleRate) => this.#bargeInDetector.handlePlaybackAudio(samples, sampleRate),
-		onLevel: (level) => {
-			this.level = level;
-		},
-		onStalled: (context) => {
-			this.#log(`speech stalled: ${this.#describe(context)}`);
-			if (this.#running) this.#blockAudio();
-		},
-		onContextState: (context) => {
-			if (this.#retained?.headset && !isRunning(context)) this.#releaseDuplex();
-			if (String(context.state) === "interrupted") this.#cancelReturn();
-			this.#log(`playback context ${this.#describe(context)}`);
-			if (this.#running && context.state === "running" && this.audioBlocked) {
+
+	#duplexEvent(event: DuplexEvent) {
+		switch (event.type) {
+			case "input":
+				return this.#microphone(event.samples, event.rate);
+			case "reference":
+				return this.#bargeInDetector.handlePlaybackAudio(event.samples, event.rate);
+			case "input-ready":
+				this.#firstSend = event.trace;
+				return;
+			case "changed":
+				return this.#update();
+			case "log":
+				return this.#log(event.message);
+			case "ignore-until":
+				this.#ignoreMicUntil = event.value;
+				return;
+			case "speech":
+				this.#spokeAt = Date.now();
+				return this.#update();
+			case "level":
+				this.level = event.value;
+				return;
+			case "muted":
+				this.#bargeInDetector.discardInput();
+				this.#resampler.reset();
+				this.#interruption.endInput();
+				this.#userSpeaking = false;
+				return;
+			case "error":
+				return this.#fail(microphoneError(event.error));
+			case "captured":
+				return this.deviceObserver?.captured(this.capturedInput);
+			case "ready":
 				this.audioBlocked = false;
 				this.#clearError();
-				this.#update();
-			}
-		},
-	});
+				return this.#update();
+			case "blocked":
+				this.audioBlocked = true;
+				return this.#report("Audio is blocked: tap anywhere", true);
+			case "stall":
+				return this.#cancelSpeech("audio blocked");
+		}
+	}
 	readonly #transcripts = new PendingTranscripts({
 		target: () => this.#chat(),
 		busy: () => this.#busy,
@@ -378,39 +360,22 @@ export class VoiceEngine {
 		onError: (message) => this.#report(message),
 		onChange: () => this.#update(),
 	});
-	readonly #onDevices = (): void => {
-		this.#followOutput();
-	};
 	readonly #client = Math.random().toString(36).slice(2, 8);
 	#logs: LogBatch["events"] = [];
 	#dropped = 0;
 	#logTimer: ReturnType<typeof setTimeout> | undefined;
 	#flushing = false;
-	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
 		this.diagnostics.emit(
 			event.type === "pagehide" ? "voice.hide.exit" : document.hidden ? "voice.hide" : "voice.hide.return",
 		);
-		if (event.type === "pagehide") {
-			this.#switch = undefined;
-			this.#headset.cancel();
-		} else if (document.hidden && (!this.#switch || this.#switch.returned))
-			this.#switch = { start: Date.now(), returned: false };
-		this.#transition.hidden(event.type !== "pagehide" && document.hidden);
-		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex();
-		if (!this.#joining || event.type === "pagehide") this.#cancelReturn();
 		if (document.visibilityState === "hidden") {
 			this.#flush();
 			return;
 		}
-		// Back (the screen unlocked, the app in front again): the wake lock was let go while hidden, and the audio
-		// may have been suspended.
 		if (!this.#running) return;
-		if (this.#switch) this.#switch.returned = true;
 		this.#log("page visible again");
 		void this.#lockScreen();
-		this.#checkContext(this.#micAudioContext);
-		this.#checkContext(this.#playback.existingContext);
 	};
 
 	/**
@@ -454,219 +419,25 @@ export class VoiceEngine {
 		if (this.#producer()) this.#sendConfig();
 	}
 
+	get #playing() {
+		return this.#output.driver?.speaking ?? false;
+	}
 	get running(): boolean {
 		return this.#running;
 	}
 
-	readonly #headset = new HeadsetDuplex();
-	readonly #transition = new DuplexTransition(() => this.#restorePolicy());
-	#retained?: ReturnType<typeof keepDuplex>;
-
-	#endRetention() {
-		this.#retained?.lifetime.abort();
-		this.#retained = undefined;
-	}
-
-	readonly #trackMuted = () => {
-		this.diagnostics.emit("voice.track-alone.signal");
-		const held = this.#retained;
-		if (held) {
-			if (!held.expectMute || !held.valid()) return this.#releaseDuplex();
-			held.expectMute = false;
-			return;
-		}
-		if (!this.#restoreAudio) return;
-		const track = this.#micStream?.getAudioTracks()[0],
-			lease = this.#output.attached();
-		if (lease) this.#headset.mute(track, this.#restoreAudio, lease, false);
-		this.#transition.muted(track, lease);
-	};
-
-	readonly #releaseDuplex = () => {
-		this.diagnostics.emit("voice.release-policy");
-		if (this.#retained) {
-			this.#endRetention();
-			this.#cancelReturn();
-		}
-		this.#headset.cancel();
-		this.#restorePolicy();
-	};
-	#restorePolicy() {
-		this.#transition.clear();
-		this.#restoreAudio?.();
-		this.#restoreAudio = undefined;
-	}
-
-	#followTrack(stream: MediaStream): void {
-		const track = stream.getAudioTracks()[0];
-		if (!track || track.readyState !== "live" || track.muted || !track.enabled) this.#releaseDuplex();
-		track?.addEventListener("ended", this.#releaseDuplex);
-		track?.addEventListener("mute", this.#trackMuted);
-	}
-
-	#unfollowTrack(): void {
-		this.#headset.cancel();
-		this.#transition.hidden(false);
-		const track = this.#micStream?.getAudioTracks()[0];
-		track?.removeEventListener("ended", this.#releaseDuplex);
-		track?.removeEventListener("mute", this.#trackMuted);
-	}
-
-	#cancelReturn() {
-		this.#activation.cancel();
-		if (this.#joining) {
-			this.diagnostics.emit("voice.cancel-return");
-			this.#disconnectInput();
-			this.#update();
-		}
-	}
-
-	readonly #device = (muted: boolean) => {
-		this.diagnostics.emit(muted ? "voice.device-mute" : "voice.activate");
-		if (!this.#running) return;
-		this.#cancelReturn();
-		if (muted) {
-			if (!this.#muted || this.#deviceMuted) {
-				this.#setMuted(true, true);
-			}
-			return;
-		}
-		const track = this.#micStream?.getAudioTracks()[0];
-		const trace = this.diagnostics.capture();
-		if (!this.#deviceMuted || !track) {
-			trace("voice.activate.ineligible");
-			return;
-		}
-		if (this.#micAudioContext?.state !== "running") {
-			trace("voice.context-gap.action");
-			return;
-		}
-		if (this.#awaitingOwner || !this.#ready()) trace("voice.transport-gap.action");
-		if ((this.#awaitingOwner || !this.#ready()) && !this.#ownerRoom) return;
-		const lease = this.#output.attached();
-		this.#activation.pair(
-			track,
-			lease,
-			(valid) => {
-				if (
-					!this.#deviceMuted ||
-					!this.#running ||
-					this.#micAudioContext?.state !== "running" ||
-					this.#output.attached() !== lease ||
-					track !== this.#micStream?.getAudioTracks()[0]
-				) {
-					this.#miss("track", trace);
-					trace("voice.cancel-return.stale");
-					return this.#activation.cancel();
-				}
-				if (this.#awaitingOwner || !this.#ready()) {
-					trace("voice.transport-gap.track");
-					trace("voice.activate.wait-room");
-					return;
-				}
-				if (lease && !this.#restoreAudio) this.#restoreAudio = this.#headset.take(track);
-				this.#connectInput(
-					() => valid() && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
-					trace,
-				);
-			},
-			trace,
-		);
-	};
-
-	#miss(edge: "action" | "track" | "processor", trace = this.diagnostics.capture()) {
-		if (this.#micAudioContext?.state !== "running") trace(`voice.context-gap.${edge}`);
-		if (this.#socket?.readyState !== WebSocket.OPEN) trace(`voice.transport-gap.${edge}`);
-	}
-	#ready() {
-		return this.#running && this.#micAudioContext?.state === "running" && this.#socket?.readyState === WebSocket.OPEN;
-	}
-
-	#disconnectInput() {
-		this.#joining = false;
-		const processor = this.#micProcessor;
-		this.#micProcessor = undefined;
-		if (processor) {
-			processor.onaudioprocess = null;
-			processor.disconnect();
-		}
-		this.#micSource?.disconnect();
-		this.#micSource = undefined;
-	}
-
-	#connectInput(authorized?: () => boolean, trace = this.diagnostics.capture()) {
-		const context = this.#micAudioContext,
-			stream = this.#micStream;
-		if (!stream || !context) return;
-		this.#disconnectInput();
-		try {
-			const source = context.createMediaStreamSource(stream);
-			this.#micSource = source;
-			const processor = context.createScriptProcessor(1024, 1, 1);
-			this.#micProcessor = processor;
-			this.#joining = !!authorized;
-			if (authorized) trace("voice.admit.joining");
-			let first = true;
-			this.#firstSend = trace;
-			processor.onaudioprocess = (event) => {
-				if (processor !== this.#micProcessor || !this.#running) return;
-				if (authorized) {
-					if (this.#deviceMuted && this.#ownerRoom && this.#socket?.readyState !== WebSocket.OPEN) {
-						trace("voice.transport-gap.processor");
-						this.#disconnectInput();
-						return;
-					}
-					if (
-						(this.#retained && !this.#retained.valid()) ||
-						!this.#ready() ||
-						!authorized() ||
-						!available(this.#micStream?.getAudioTracks()[0])
-					) {
-						this.#miss("processor", trace);
-						trace("voice.cancel-return.processor");
-						if (this.#retained) this.#releaseDuplex();
-						else this.#cancelReturn();
-						return;
-					}
-					this.#endRetention();
-					this.#joining = false;
-					authorized = undefined;
-					this.#activation.cancel();
-					this.#deviceMuted = false;
-					this.#muted = false;
-					this.#log("microphone unmuted");
-					trace("voice.commit");
-					this.#update();
-				}
-				if (this.#muted || processor !== this.#micProcessor || !available(this.#micStream?.getAudioTracks()[0]))
-					return;
-				if (first) {
-					first = false;
-					trace("voice.admit");
-				}
-				const input = event.inputBuffer.getChannelData(0);
-				this.#microphone(input, event.inputBuffer.sampleRate);
-			};
-			source.connect(processor);
-			processor.connect(context.destination);
-			if (this.#joining) this.#update();
-		} catch (error) {
-			this.#fail(microphoneError(error));
-		}
-	}
-
 	get inputRequested() {
-		return !this.#muted || this.#joining;
+		return this.#output.driver?.inputRequested ?? true;
 	}
 
 	/** The room hears this person, even if the agent is speaking too. */
 	get userSpeaking(): boolean {
-		return this.#userSpeaking && !this.#muted;
+		return this.#userSpeaking && !this.muted;
 	}
 
 	/** The microphone is muted: this person stays in the room and hears it, but sends nothing. */
 	get muted(): boolean {
-		return this.#muted;
+		return this.#output.driver?.muted ?? false;
 	}
 
 	/**
@@ -675,61 +446,8 @@ export class VoiceEngine {
 	 */
 	setMuted(muted: boolean): void {
 		this.diagnostics.emit(muted ? "voice.manual-mute" : "voice.manual-return");
-		this.#setMuted(muted, false);
+		this.#output.driver?.dispatch({ type: "mute", muted });
 	}
-
-	#setMuted(muted: boolean, headset: boolean) {
-		if (!this.#running) return;
-		if (muted) {
-			this.#activation.cancel();
-			this.#deviceMuted = headset;
-			this.#disconnectInput();
-			this.#endRetention();
-			const track = this.#micStream?.getAudioTracks()[0];
-			const lease = this.#output.attached();
-			if (track && this.#restoreAudio && this.#ready())
-				this.#retained = keepDuplex(this.#restoreAudio, track, this.#releaseDuplex, lease, headset);
-			if (!this.#retained && !this.#headset.playing) {
-				if (headset && lease && this.#ready()) {
-					this.#headset.mute(track, this.#restoreAudio, lease, true);
-					this.#headset.playback();
-					this.#restorePolicy();
-				} else this.#releaseDuplex();
-			}
-			if (this.#muted) {
-				this.#update();
-				return;
-			}
-			this.#muted = true;
-			this.#log("microphone muted");
-		} else if (!this.#muted) return;
-
-		if (muted) {
-			this.#bargeInDetector.discardInput();
-			this.#resampler.reset();
-			this.#interruption.endInput();
-			this.#userSpeaking = false;
-		} else {
-			const track = this.#micStream?.getAudioTracks()[0];
-			if (!available(track)) return;
-			if (!document.hidden && this.#micAudioContext?.state === "suspended") {
-				this.unblock();
-				return;
-			}
-			if (!this.#ready()) return;
-			this.#headset.cancel();
-			if (!document.hidden && !this.#restoreAudio) this.#restoreAudio = requestDuplex();
-			this.#activation.cancel();
-			const lease = this.#output.attached();
-			this.#connectInput(
-				() =>
-					!lease?.aborted && this.#output.attached() === lease && track === this.#micStream?.getAudioTracks()[0],
-			);
-			return;
-		}
-		this.#update();
-	}
-
 	/** Transcripts held back until the conversation is reachable again. */
 	get waiting(): number {
 		return this.#transcripts.waiting;
@@ -737,8 +455,7 @@ export class VoiceEngine {
 
 	/** Starts listening; call from a user gesture (microphone permission, audio playback). */
 	async start({ duplex = false, trusted = false, inputId = this.selectedInput } = {}): Promise<void> {
-		if (this.#devicePhase !== "stopped") return;
-		this.#inputId = inputId || undefined;
+		if (!this.outputReady || this.#devicePhase !== "stopped") return;
 		const capture = ++this.#capture;
 		this.#running = true;
 		this.#phaseChanged("starting");
@@ -746,7 +463,6 @@ export class VoiceEngine {
 		trace("voice.start");
 		this.error = undefined;
 		this.audioBlocked = false;
-		this.#muted = false;
 		this.#set("connecting");
 		this.#baseline = undefined;
 		this.#skip.clear();
@@ -756,55 +472,38 @@ export class VoiceEngine {
 		addEventListener("pagehide", this.#onHide);
 		document.addEventListener("visibilitychange", this.#onHide);
 		try {
+			const driver = this.#output.start();
+			driver.signal.addEventListener(
+				"abort",
+				() => {
+					if (this.#running && this.#output.driver === driver) this.stop();
+				},
+				{ once: true },
+			);
 			if (duplex && !document.hidden) {
-				this.#output.cancel();
-				this.#restoreAudio = requestDuplex();
-				this.#output.begin(trusted);
+				driver.prepare(trusted);
 				this.deviceObserver?.refresh();
-			} else this.#restoreAudio = this.#output.takeDuplex();
-			// pibot's startRecognition, with the echo canceller; headphones turn it off right after (`#followOutput`).
-			this.#echoCancellation = true;
-			const micStream = await this.#openMicrophone(true);
-			if (!this.#running || capture !== this.#capture) {
-				for (const track of micStream.getTracks()) track.stop();
-				return;
 			}
-			this.#micStream = micStream;
-			this.#followTrack(micStream);
-			this.deviceObserver?.captured(this.capturedInput);
-			this.#unobserve = observeMicrophone(this.#device);
-			trace(this.#unobserve ? "voice.wire" : "voice.wire.absent");
-			const micAudioContext = new AudioContext();
-			this.#micAudioContext = micAudioContext;
-			if (!this.#muted) this.#connectInput();
-			if (!this.#running) return;
-			// The playback context only now, after the microphone opened, as p2 does: made before it, Android's and iOS's
-			// echo cancellation leave the agent's speech in the microphone (the output opens outside the call's audio
-			// mode). Still within the tap's activation where the permission was given before: unlocked now; else the
-			// audio waits for the next tap (`audioBlocked`).
-			this.#playback.unlock();
-			const output = this.#playback.existingContext;
-			if (output)
-				this.#output.attach(output, () =>
-					this.#running && capture === this.#capture && this.muted && this.#playback.existingContext === output
-						? this.#headset.playbackSignal
-						: undefined,
-				);
-
-			this.#log(`local STT started: ${micAudioContext.state}`);
-			// A suspended microphone context stops the microphone (its processor no longer runs).
-			micAudioContext.onstatechange = () => {
-				this.diagnostics.emit(isRunning(micAudioContext) ? "voice.mic.running" : "voice.mic.not-running");
-				this.#log(`mic context ${micAudioContext.state}`);
-				if (!isRunning(micAudioContext)) {
-					if (this.#retained?.headset) this.#releaseDuplex();
-					else this.#cancelReturn();
-				}
-				this.#checkContext(micAudioContext);
-			};
-			// Where the sound goes (labels are readable once the microphone is allowed), now and on every change.
-			this.#followOutput();
-			navigator.mediaDevices.addEventListener("devicechange", this.#onDevices);
+			await driver.start(
+				{
+					emit: (event) => {
+						if (this.#running && this.#output.driver === driver) this.#duplexEvent(event);
+					},
+					trace: () => {
+						const sink = this.diagnostics.capture();
+						return (code) => {
+							if (isDiagnosticCode(code)) sink(code);
+						};
+					},
+					transport: () => ({
+						online: this.#socket?.readyState === WebSocket.OPEN,
+						owner: !!this.#ownerRoom,
+						awaiting: this.#awaitingOwner,
+					}),
+				},
+				inputId,
+			);
+			if (!this.#running || capture !== this.#capture) return;
 			await this.#lockScreen();
 		} catch (error) {
 			if (capture === this.#capture) this.#fail(microphoneError(error));
@@ -813,7 +512,6 @@ export class VoiceEngine {
 		if (!this.#running || capture !== this.#capture) return;
 		this.rebind();
 		this.#connect();
-		this.#checkContext(this.#micAudioContext);
 	}
 
 	stop(): void {
@@ -873,40 +571,14 @@ export class VoiceEngine {
 	/** Resumes blocked audio; call from a user gesture (a tap on the orb). */
 	unblock(): void {
 		this.#log("unblock tapped");
-		const mic = this.#micAudioContext;
-		const canResume =
-			!this.#muted ||
-			(!document.hidden && mic?.state === "suspended" && available(this.#micStream?.getAudioTracks()[0]));
-		const output = this.#playback.existingContext;
-		for (const context of [
-			output && this.#output.beforeResume(true) ? output : undefined,
-			canResume ? mic : undefined,
-		])
-			void context
-				?.resume()
-				.catch(() => {})
-				.then(() => this.#checkContext(context));
+		this.#output.driver?.dispatch({ type: "unblock" });
 	}
-
-	/** Ends samples played without voice mode: closes the playback context. */
-	endSamples(): void {
-		if (this.#running) return;
-		this.#playback.close();
-	}
-
 	#release(): void {
 		this.#phaseChanged("stopping");
-		this.#switch = undefined;
 		this.#output.cancel();
-		this.#unfollowTrack();
-		this.#releaseDuplex();
 		this.#capture++;
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = false;
-		this.#activation.cancel();
-		this.#unobserve?.();
-		this.#unobserve = undefined;
-		this.#deviceMuted = false;
 		clearTimeout(this.#reconnect);
 		clearTimeout(this.#heardTimer);
 		clearTimeout(this.#errorTimer);
@@ -916,15 +588,7 @@ export class VoiceEngine {
 		this.#socket?.close();
 		this.#socket = undefined;
 		this.#cancelSpeech("voice mode off");
-		this.#playback.close();
-		this.#disconnectInput();
-		for (const track of this.#micStream?.getTracks() ?? []) track.stop();
-		this.#micStream = undefined;
-		this.#inputId = undefined;
 		this.deviceObserver?.captured();
-		if (this.#micAudioContext) this.#micAudioContext.onstatechange = null;
-		void this.#micAudioContext?.close().catch(() => {});
-		this.#micAudioContext = undefined;
 		void this.#wakeLock?.release().catch(() => {});
 		this.#wakeLock = undefined;
 		this.#skip.clear();
@@ -943,7 +607,6 @@ export class VoiceEngine {
 		this.level = 0;
 		removeEventListener("pagehide", this.#onHide);
 		document.removeEventListener("visibilitychange", this.#onHide);
-		navigator.mediaDevices?.removeEventListener("devicechange", this.#onDevices);
 		this.#phaseChanged("stopped");
 	}
 
@@ -993,100 +656,14 @@ export class VoiceEngine {
 		this.error = undefined;
 	}
 
-	/** A context that does not run is resumed if it can be; else the audio counts as blocked. */
-	#checkContext(context: AudioContext | undefined): void {
-		if (!context || !this.#running) return;
-		if (isRunning(context)) {
-			if (!this.audioBlocked) return;
-			const playback = this.#playback.existingContext;
-			if (this.#micAudioContext && !isRunning(this.#micAudioContext)) return;
-			if (playback && !isRunning(playback)) return;
-			this.audioBlocked = false;
-			this.#clearError();
-			this.#update();
-			return;
-		}
-		if (context === this.#micAudioContext && this.#muted) return;
-		const pending = this.#switch?.returned ? undefined : this.#switch;
-		void this.#resume(context).then((running) => {
-			if (
-				!running &&
-				this.#running &&
-				!isRunning(context) &&
-				((context === this.#micAudioContext && !this.#muted) || context === this.#playback.existingContext)
-			)
-				this.#blockAudio(context, pending !== undefined && pending === this.#switch);
-		});
-	}
-
-	/** Whether `context` runs, resuming it if it can (without a gesture `resume()` may stay pending). */
-	async #resume(context: AudioContext): Promise<boolean> {
-		if (isRunning(context)) return true;
-		if (context === this.#playback.existingContext && !this.#output.beforeResume(false)) {
-			if (!this.#switch?.returned && this.#canWait())
-				await new Promise<void>((resolve) => setTimeout(resolve, RESUME_WAIT_MS));
-			return isRunning(context);
-		}
-		const started = performance.now();
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		await Promise.race([
-			context.resume().catch(() => {}),
-			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, RESUME_WAIT_MS);
-			}),
-		]);
-		clearTimeout(timer);
-		this.#log(`resume: ${context.state} after ${Math.round(performance.now() - started)} ms`);
-		return isRunning(context);
-	}
-
-	#canWait(): boolean {
-		if (
-			!this.#output.attached() ||
-			(!this.#restoreAudio && !this.#headset.playing) ||
-			!this.#playback.speaking ||
-			!this.#switch
-		)
-			return false;
-		const elapsed = Date.now() - this.#switch.start;
-		try {
-			const session = (navigator as Navigator & { audioSession?: { type: string; state: string } }).audioSession;
-			return (
-				elapsed >= 0 &&
-				elapsed < 12000 &&
-				(session?.type === "play-and-record" || this.#headset.playing) &&
-				session?.state === "active" &&
-				navigator.mediaSession?.playbackState !== "paused"
-			);
-		} catch {
-			return false;
-		}
-	}
-	/** Audio cannot play (or the microphone not run): a playing answer may survive a brief switch. */
-	#blockAudio(context?: AudioContext, switching = false): void {
-		this.#log("audio blocked");
-		const output = this.#playback.existingContext;
-		if (
-			!switching ||
-			!context ||
-			context !== this.#micAudioContext ||
-			!output ||
-			!isRunning(output) ||
-			!this.#canWait()
-		)
-			this.#cancelSpeech("audio blocked");
-		this.audioBlocked = true;
-		this.#report("Audio is blocked: tap anywhere", true);
-	}
-
 	#connect(): void {
 		const capture = this.#capture;
-		const duplex = this.#restoreAudio;
+		const release = this.#output.driver?.policyGuard();
 		const onForbidden = () => {
 			if (capture !== this.#capture) return;
 			this.#ownerRoom = undefined;
-			this.#cancelReturn();
-			if (duplex === this.#restoreAudio) this.#releaseDuplex();
+			this.#output.driver?.dispatch({ type: "deny" });
+			release?.();
 		};
 		void this.#room.address(onForbidden).then(
 			(address) => {
@@ -1155,14 +732,7 @@ export class VoiceEngine {
 			this.#phaseChanged("reconnecting");
 			this.#awaitingOwner = true;
 			if (event.code !== 1006 && event.code !== 1011 && event.code !== UNSET_CODE) this.#ownerRoom = undefined;
-			if (this.#ownerRoom && this.#deviceMuted && this.#activation.pending) {
-				this.diagnostics.emit("voice.activate.wait-room");
-				if (this.#joining) this.#disconnectInput();
-			} else {
-				this.#cancelReturn();
-				this.#headset.cancel();
-				if (event.code === 1008 || this.#retained) this.#releaseDuplex();
-			}
+			this.#output.driver?.dispatch({ type: "disconnect", forbidden: event.code === 1008 });
 			this.#userSpeaking = false;
 			this.#forgetUtterances();
 			this.#bargeInDetector.resetStreaming();
@@ -1199,9 +769,10 @@ export class VoiceEngine {
 	#onAudio(frame: Uint8Array): void {
 		const audio = parseRoomFrame(frame);
 		if (!audio) return;
-		if (audio.kind === HUMAN_AUDIO) this.#playback.pushHumanAudio(audio.id, audio.pcm, HUMAN_RATE);
+		if (audio.kind === HUMAN_AUDIO)
+			this.#output.driver?.dispatch({ type: "human", id: audio.id, pcm: audio.pcm, rate: HUMAN_RATE });
 		else if (audio.kind === AGENT_AUDIO && this.#outstanding.has(audio.id) && !this.#isSilenced(audio.id))
-			this.#playback.pushPcmAudio(audio.pcm, this.#rates.get(audio.id));
+			this.#output.driver?.dispatch({ type: "agent", pcm: audio.pcm, rate: this.#rates.get(audio.id) });
 	}
 
 	/** The answer an utterance ID belongs to (`<answer>-<index>`), if it is one of ours. */
@@ -1213,7 +784,7 @@ export class VoiceEngine {
 	#denyReturn() {
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = true;
-		this.#cancelReturn();
+		this.#output.driver?.dispatch({ type: "deny" });
 	}
 
 	#onEvent(event: RoomEvent): void {
@@ -1251,7 +822,7 @@ export class VoiceEngine {
 			const returning = this.#awaitingOwner && same;
 			if (this.#ownerRoom && !same) {
 				this.diagnostics.emit("voice.welcome.unverified");
-				this.#cancelReturn();
+				this.#output.driver?.dispatch({ type: "deny" });
 			}
 			this.#ownerRoom = event.room;
 			this.#phaseChanged("active");
@@ -1266,7 +837,7 @@ export class VoiceEngine {
 			if (event.current) this.#onSpeechStart(event.current.id, event.current.sampleRate);
 			if (returning) {
 				this.diagnostics.emit("voice.welcome.verified");
-				this.#activation.rejoin();
+				this.#output.driver?.dispatch({ type: "return" });
 			}
 		} else if (event.type === "member_joined" || event.type === "member_updated" || event.type === "member_left") {
 			const { member } = event;
@@ -1298,7 +869,7 @@ export class VoiceEngine {
 			else this.#talking.delete(event.participant);
 		} else if (event.type === "speech_start") {
 			this.#log(`speech_start${this.#speaking() ? " (while speaking)" : ""}`);
-			this.#userSpeaking = !this.#muted;
+			this.#userSpeaking = !this.muted;
 			this.#interruption.speechStart();
 		} else if (event.type === "speech_end") {
 			// The next utterance may start before this one's final arrives: speaking follows the VAD, not the finals.
@@ -1367,7 +938,7 @@ export class VoiceEngine {
 	#bargeInPhase(): BargeInPhase {
 		return bargeInPhase({
 			hearing: this.#userSpeaking || this.#bargeInDetector.isStreaming(),
-			playing: this.#playback.speaking,
+			playing: this.#playing,
 		});
 	}
 
@@ -1375,11 +946,11 @@ export class VoiceEngine {
 	/** pibot's sendMicAudio. */
 	#microphone(input: Float32Array, sampleRate: number): void {
 		// Muted: nothing is sent, and the barge-in detector neither buffers nor listens.
-		if (this.#muted) {
-			if (!this.#playback.speaking) this.level = 0;
+		if (this.muted) {
+			if (!this.#playing) this.level = 0;
 			return;
 		}
-		if (!this.#playback.speaking) {
+		if (!this.#playing) {
 			let sum = 0;
 			for (const sample of input) sum += sample * sample;
 			this.level = Math.min(1, Math.sqrt(sum / input.length) * 8);
@@ -1389,7 +960,7 @@ export class VoiceEngine {
 		const pcm = this.#resampler.push(input, sampleRate);
 		this.#interruption.tick();
 		const phase = this.#bargeInPhase();
-		const barge = this.#bargeInDetector.observeMic(input, sampleRate, pcm, phase, this.#playback.speaking);
+		const barge = this.#bargeInDetector.observeMic(input, sampleRate, pcm, phase, this.#playing);
 		this.#logLevels();
 		if (barge.triggered) {
 			const metrics = barge.metrics
@@ -1533,7 +1104,7 @@ export class VoiceEngine {
 	}
 
 	#speaking(): boolean {
-		return this.#playback.speaking || this.#outstanding.size > 0 || this.#unsent.length > 0;
+		return this.#playing || this.#outstanding.size > 0 || this.#unsent.length > 0;
 	}
 
 	/** Has the room say the `answer`'s next sentence (the owner's), under its stable ID. */
@@ -1585,7 +1156,7 @@ export class VoiceEngine {
 		this.#rates.set(id, sampleRate);
 		this.saying = this.#sentences.get(id) ?? this.saying;
 		this.#log(`sentence ${id}: start ${sampleRate} Hz`);
-		if (!this.#playback.speaking) this.#playback.startPcmStream(sampleRate);
+		if (!this.#playing) this.#output.driver?.dispatch({ type: "start", rate: sampleRate });
 		this.#update();
 	}
 
@@ -1602,9 +1173,8 @@ export class VoiceEngine {
 
 	/** Nothing more to say for now (no utterance pending, no answer still streaming): the stream ends as it plays out. */
 	#endStreamWhenDone(): void {
-		if (this.#outstanding.size > 0 || this.#unsent.length > 0 || this.#chunkers.size > 0 || !this.#playback.speaking)
-			return;
-		void this.#playback.finishPcmStream();
+		if (this.#outstanding.size > 0 || this.#unsent.length > 0 || this.#chunkers.size > 0 || !this.#playing) return;
+		this.#output.driver?.dispatch({ type: "finish" });
 	}
 
 	/**
@@ -1617,86 +1187,7 @@ export class VoiceEngine {
 		this.#outstanding.clear();
 		this.#unsent.length = 0;
 		this.#rates.clear();
-		if (bargeIn) this.#playback.cancelSpeechForBargeIn();
-		else this.#playback.cancelSpeech(reason);
-	}
-
-	async #openMicrophone(echoCancellation: boolean): Promise<MediaStream> {
-		const id = this.#inputId;
-		const constraints = micAudioConstraints(echoCancellation);
-		if (id) constraints.deviceId = { exact: id };
-		const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
-		try {
-			const [track] = stream.getAudioTracks();
-			await track?.applyConstraints(constraints).catch(() => this.#log("mic constraint apply failed"));
-			if (id && track?.getSettings().deviceId !== id)
-				throw new DOMException("Selected input unavailable", "OverconstrainedError");
-			return stream;
-		} catch (error) {
-			for (const track of stream.getTracks()) track.stop();
-			throw error;
-		}
-	}
-	/** Whether the default output wants the echo canceller (see `echoCancellationFor`); on when it cannot tell. */
-	async #echoCancellationWanted(): Promise<boolean> {
-		try {
-			return echoCancellationFor(await navigator.mediaDevices.enumerateDevices());
-		} catch {
-			return true;
-		}
-	}
-
-	/**
-	 * Reopens the microphone when the output changed between headphones and speakers: the echo canceller is a property
-	 * of the capture, which Chrome does not change on a running track. The new stream feeds the same processor; the
-	 * old one stops once it is replaced.
-	 */
-	#followOutput(): void {
-		const initial = this.#micProcessor;
-		const current = () =>
-			this.#running &&
-			!this.#muted &&
-			!document.hidden &&
-			initial === this.#micProcessor &&
-			available(this.#micStream?.getAudioTracks()[0]);
-		if (!current()) return;
-		this.#reopening = this.#reopening.then(async () => {
-			const wanted = await this.#echoCancellationWanted();
-			const context = this.#micAudioContext;
-			const processor = this.#micProcessor;
-			if (!current() || !context || !processor || wanted === this.#echoCancellation) return;
-			if (this.#inputId) {
-				const actual = this.#micStream?.getAudioTracks()[0]?.getSettings();
-				if (actual?.deviceId === this.#inputId && actual.echoCancellation === wanted) {
-					this.#echoCancellation = wanted;
-					return;
-				}
-			}
-			this.#log(
-				`output ${wanted ? "is a speaker" : "is headphones"}: microphone echo cancellation ${wanted ? "on" : "off"}`,
-			);
-			let stream: MediaStream;
-			try {
-				stream = await this.#openMicrophone(wanted);
-			} catch {
-				this.#log("microphone reopen failed");
-				return;
-			}
-			if (!current() || this.#micAudioContext !== context || this.#micProcessor !== processor) {
-				for (const track of stream.getTracks()) track.stop();
-				return;
-			}
-			const source = context.createMediaStreamSource(stream);
-			source.connect(processor);
-			this.#unfollowTrack();
-			this.#micSource?.disconnect();
-			for (const track of this.#micStream?.getTracks() ?? []) track.stop();
-			this.#micSource = source;
-			this.#micStream = stream;
-			this.#followTrack(stream);
-			this.deviceObserver?.captured(this.capturedInput);
-			this.#echoCancellation = wanted;
-		});
+		this.#output.driver?.dispatch({ type: "cancel", bargeIn, reason });
 	}
 
 	/**
@@ -1719,14 +1210,9 @@ export class VoiceEngine {
 					? ""
 					: `, residual at peak ${levels.residualAtPeak?.toFixed(2) ?? "?"} max ${levels.maxResidual.toFixed(2)}`;
 			this.#log(
-				`mic levels ${levels.playing ? "while the agent speaks" : "while listening"} (echo cancellation ${this.#echoCancellation ? "on" : "off"}): ${levels.frames} frames, rms peak ${digits(levels.peakRms)} mean ${digits(levels.meanRms)}, floor ${digits(levels.floor)}, level ${digits(levels.level)}, peak/floor ${(levels.peakRms / Math.max(levels.floor, 1e-6)).toFixed(1)}${residual}, ${levels.candidates} over both`,
+				`mic levels ${levels.playing ? "while the agent speaks" : "while listening"} (echo cancellation ${this.#output.driver?.echoCancellation ? "on" : "off"}): ${levels.frames} frames, rms peak ${digits(levels.peakRms)} mean ${digits(levels.meanRms)}, floor ${digits(levels.floor)}, level ${digits(levels.level)}, peak/floor ${(levels.peakRms / Math.max(levels.floor, 1e-6)).toFixed(1)}${residual}, ${levels.candidates} over both`,
 			);
 		}
-	}
-
-	#describe(context: AudioContext): string {
-		const latency = (seconds: number | undefined) => (seconds === undefined ? "?" : Math.round(seconds * 1000));
-		return `${context.state} ${context.sampleRate} Hz, latency ${latency(context.baseLatency)}+${latency(context.outputLatency)} ms`;
 	}
 
 	/** A diagnostic event for the server's log (sent within 2 s, at once after an error). */
@@ -1768,7 +1254,7 @@ export class VoiceEngine {
 		const phase: VoicePhase =
 			this.#socket?.readyState !== WebSocket.OPEN
 				? "connecting"
-				: this.#playback.speaking
+				: this.#playing
 					? "speaking"
 					: this.#userSpeaking
 						? "hearing"

@@ -55,11 +55,11 @@ The plugin has no runtime dependencies: Pi Roam, React and Elanor are the runnin
 
 ### Optional shared playback
 
-Voice works on its own. To share playback, install [Audio](https://github.com/anulman/pi-roam-audio)
+Voice works on its own when Audio is absent or switched off. To share playback, install [Audio](https://github.com/anulman/pi-roam-audio)
 first. In **Plugins → Add plugin**, enter:
 
 ```text
-https://github.com/anulman/pi-roam-audio@250d3c7883ba67909a1a4d670f6db69f4daaf407
+https://github.com/anulman/pi-roam-audio@74317d7c1034b16aea89355c9dcbfa19945b1cbb
 ```
 
 Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
@@ -67,9 +67,11 @@ full commit SHA. Check the client's supported Voice revision and use the same Au
 Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
 
 Compatible plugins connect automatically. Connecting does not open the microphone or start playback.
-Use the client's playback controls and start Voice normally in the foreground. The tap can prepare
-playback before microphone permission; Audio only receives the playback context after the microphone
-opens. The client receives neither context. Unmuting does not start playback.
+With matching pins, Audio owns microphone access, the duplex session, headset actions, the shared
+playback graph and settings previews. Voice sends speech commands and handles room audio, transcripts
+and mute intent. Neither Voice nor the playback client receives a browser context or microphone stream.
+Stopping Voice releases its microphone and speech graph even if music continues. Losing the active
+provider stops Voice rather than reopening the microphone through another route. Unmuting never starts music.
 
 ## The speech server
 

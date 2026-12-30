@@ -1,77 +1,69 @@
 import type { ProviderDevices } from "./devices.ts";
-import { requestDuplex } from "./duplex.ts";
+import type { DuplexDriver } from "./duplex-contract.ts";
+import { createDuplex } from "./local-duplex.ts";
+import { standalone } from "./system.ts";
 
-export type OutputParticipant = { devices?: ProviderDevices; begin(): OutputLease | undefined };
-export type OutputLease = {
-	attach(context: AudioContext, mutedPlayback?: () => AbortSignal | undefined): void;
-	attached?(): AbortSignal | undefined;
-	beforeResume(explicit: boolean): boolean;
-	cancel(): void;
+export type OutputParticipant = {
+	devices?: ProviderDevices;
+	openDuplex(signal: AbortSignal): DuplexDriver;
+	preview(owner: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;
 };
 
 export class OutputParticipation {
-	#participant: OutputParticipant | undefined;
-	#lease: OutputLease | undefined;
-	#waiting: { restore: (() => void) | undefined; timer: ReturnType<typeof setTimeout> } | undefined;
-	attached() {
+	participant?: OutputParticipant | null;
+	#owner?: AbortController;
+	driver?: DuplexDriver;
+	#timer?: ReturnType<typeof setTimeout>;
+	async probe(inputId: string) {
+		const driver = this.driver ?? this.#open();
 		try {
-			return this.#lease?.attached?.();
-		} catch {
-			return undefined;
+			await driver.probe(inputId);
+		} finally {
+			if (driver === this.driver && !this.#timer && !this.#started) this.cancel();
 		}
 	}
-	set(participant: OutputParticipant | undefined) {
-		if (participant === this.#participant) return;
-		this.cancel();
-		this.#participant = participant;
+	#started = false;
+	start() {
+		this.#started = true;
+		return this.#open();
 	}
-	begin(trusted: boolean, waiting = false) {
+	prepare(trusted: boolean) {
 		this.cancel();
-		if (!trusted || !this.#participant || document.hidden || document.visibilityState !== "visible") return;
-
+		if (!trusted || !this.participant || document.visibilityState !== "visible") return;
 		try {
-			this.#lease = this.#participant.begin();
-		} catch {}
-		if (!this.#lease) return;
-		if (waiting) {
-			this.#waiting = { restore: requestDuplex(), timer: setTimeout(this.cancel, 10000) };
+			this.#open().prepare(true);
+			this.#timer = setTimeout(this.cancel, 10000);
 			document.addEventListener("visibilitychange", this.cancel);
+			window.addEventListener("pagehide", this.cancel);
+		} catch {
+			this.cancel();
 		}
-		window.addEventListener("pagehide", this.cancel);
 	}
-	takeDuplex() {
-		const waiting = this.#waiting;
-		if (!waiting) return;
-		clearTimeout(waiting.timer);
-		this.#waiting = undefined;
+	#clear() {
+		if (!this.#timer) return;
+		clearTimeout(this.#timer);
+		this.#timer = undefined;
 		document.removeEventListener("visibilitychange", this.cancel);
-		return waiting.restore;
+		window.removeEventListener("pagehide", this.cancel);
 	}
-	attach(context: AudioContext, mutedPlayback?: () => AbortSignal | undefined) {
-		if (document.hidden) return this.cancel();
-		try {
-			const lease = this.#lease;
-			lease?.attach(context, () => (this.#lease === lease ? mutedPlayback?.() : undefined));
-		} catch {
-			this.cancel();
-		}
-	}
-	beforeResume(explicit: boolean) {
-		try {
-			return this.#lease?.beforeResume(explicit) ?? true;
-		} catch {
-			this.cancel();
-			return false;
-		}
+	#open() {
+		this.#clear();
+		if (this.participant === null) throw new DOMException("Audio unavailable", "InvalidStateError");
+		if (this.driver) return this.driver;
+		const controller = new AbortController();
+		this.#owner = controller;
+		this.driver = this.participant
+			? this.participant.openDuplex(controller.signal)
+			: createDuplex(controller.signal, standalone);
+		this.driver.signal.throwIfAborted();
+		return this.driver;
 	}
 	cancel = () => {
-		const lease = this.#lease;
-		if (!lease) return;
-		this.#lease = undefined;
-		window.removeEventListener("pagehide", this.cancel);
-		this.takeDuplex()?.();
-		try {
-			lease.cancel();
-		} catch {}
+		this.#clear();
+		this.driver = undefined;
+		this.#started = false;
+		const owner = this.#owner;
+		this.#owner = undefined;
+		owner?.abort();
 	};
 }

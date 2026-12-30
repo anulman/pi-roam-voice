@@ -1,5 +1,5 @@
-import type { DiagnosticSink } from "../diagnostics.ts";
 import { currentPolicy } from "./duplex.ts";
+import type { DiagnosticSink } from "./duplex-contract.ts";
 
 const action = "togglemicrophone" as MediaSessionAction;
 type Observer = (muted: boolean) => void;

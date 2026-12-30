@@ -4,7 +4,10 @@
 import { reportError, SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import type { ResolvedVoice } from "./choice.ts";
 import { LOG_PATH, SAMPLE_PATH } from "./contract.ts";
+import { preview } from "./voice/local-duplex.ts";
+import type { OutputParticipant } from "./voice/output.ts";
 import type { LogBatch } from "./voice/protocol.ts";
+import { standalone } from "./voice/system.ts";
 
 /** The headers that sign a request in as the page's person. */
 function signedIn(): Record<string, string> {
@@ -12,53 +15,35 @@ function signedIn(): Record<string, string> {
 	return token === "" ? {} : { Authorization: `Bearer ${token}` };
 }
 
-/** The sample playing now, stopped by the next. */
-let playing: { readonly context: AudioContext; source: AudioBufferSourceNode | undefined } | undefined;
+let playing: AbortController | undefined;
 
-/** Plays `voice`'s sample (the one before stopped); call in a tap, so the browser lets it play. */
-export function playSample(voice: ResolvedVoice): void {
+export function playSample(voice: ResolvedVoice, output?: OutputParticipant) {
 	stopSample();
-	const context = new AudioContext();
-	void context.resume().catch(() => {});
-	const mine: { readonly context: AudioContext; source: AudioBufferSourceNode | undefined } = {
-		context,
-		source: undefined,
-	};
+	const mine = new AbortController();
 	playing = mine;
 	const query = new URLSearchParams({
 		voice: voice.voice,
 		speed: String(voice.speed),
 		language: voice.language ?? "en",
 	});
-	fetch(`${SAMPLE_PATH}?${query}`, { headers: signedIn() })
-		.then(async (reply) => {
-			if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-			const buffer = await context.decodeAudioData(await reply.arrayBuffer());
-			if (playing !== mine) return;
-			const source = context.createBufferSource();
-			source.buffer = buffer;
-			source.connect(context.destination);
-			source.onended = () => {
-				if (playing === mine) stopSample();
-			};
-			mine.source = source;
-			source.start();
-		})
+
+	const { signal } = mine;
+	const bytes = fetch(`${SAMPLE_PATH}?${query}`, { headers: signedIn(), signal }).then((reply) => {
+		if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
+		return reply.arrayBuffer();
+	});
+	const play = output ? output.preview(signal, bytes) : preview(signal, standalone, bytes);
+	void play
 		.catch((error: unknown) => {
+			if (!signal.aborted) reportError("badlogic.voice: a voice's sample", error);
+		})
+		.finally(() => {
 			if (playing === mine) stopSample();
-			reportError("badlogic.voice: a voice's sample", error);
 		});
 }
-
-/** Stops the sample playing, if any. */
-export function stopSample(): void {
-	const was = playing;
+export function stopSample() {
+	playing?.abort();
 	playing = undefined;
-	if (was === undefined) return;
-	try {
-		was.source?.stop();
-	} catch {}
-	void was.context.close().catch(() => {});
 }
 
 /** Sends a batch of the voice log to the server's log (`keepalive`: a batch sent as the page goes still arrives). */

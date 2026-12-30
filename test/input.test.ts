@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { VoiceEngine } from "../voice/engine.ts";
+import { createDuplex } from "../voice/local-duplex.ts";
+import { standalone } from "../voice/system.ts";
 
 it("streams the replacement microphone after switching to headphones", (t) => start(t, false));
 it("prepares shared playback in the tap and attaches only after the microphone opens", (t) => start(t, true));
@@ -75,7 +77,7 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 	install(
 		globalThis,
 		"AudioContext",
-		class {
+		class extends EventTarget {
 			state = "running";
 			sampleRate = 48000;
 			createMediaStreamSource = node;
@@ -131,17 +133,18 @@ async function start(t: TestContext, shared: boolean, scenario?: string) {
 	}
 	if (shared)
 		engine.setOutputParticipant({
-			begin() {
-				events.push("prepare");
-				return {
+			preview: () => assert.fail(),
+			openDuplex(signal) {
+				signal.addEventListener("abort", () => events.push("cancel"));
+				return createDuplex(signal, {
+					...standalone,
+					begin() {
+						events.push("prepare");
+					},
 					attach() {
 						events.push("attach");
 					},
-					beforeResume: () => true,
-					cancel() {
-						events.push("cancel");
-					},
-				};
+				});
 			},
 		});
 	try {

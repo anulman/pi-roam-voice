@@ -8,7 +8,7 @@ import { Output, registerOutput, resolveOutput } from "../voice/output-facet.ts"
 import { outputRepository, outputRevision } from "../voice/output-source.ts";
 
 it("only allows the installed playback commit, not another ref at the same repository", () => {
-	const commit = "250d3c7883ba67909a1a4d670f6db69f4daaf407";
+	const commit = "74317d7c1034b16aea89355c9dcbfa19945b1cbb";
 	const url = "https://github.com/anulman/pi-roam-audio";
 	const running = { kind: "git", url, ref: { kind: "commit" }, commit } as const;
 	const source: ListedSource = {
@@ -45,7 +45,7 @@ it("only allows the installed playback commit, not another ref at the same repos
 
 it("seals the typed playback route and ignores lookalike contributors", async () => {
 	const voice = { name: "git-pi-roam-voice-qh6hfixjg3hei", facet: defineFacet(registerOutput) };
-	const participant = { begin: () => undefined };
+	const participant = { preview: () => assert.fail(), openDuplex: () => assert.fail("unexpected capture") };
 	const audio = plugin("anulman.audio");
 	const providers = audio.registry<object, object | undefined>("providers", { version: 1 });
 	for (const kind of ["impostor", "untyped", "other", "approved"]) {

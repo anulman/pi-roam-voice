@@ -24,16 +24,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
-import {
-	type Action,
-	type Held,
-	PageConnection,
-	useAction,
-	useHeld,
-	useMessages,
-	useRegistry,
-	useSheet,
-} from "@earendil-works/pi-roam/v1/web";
+import { type Action, type Held, useAction, useHeld, useMessages, useSheet } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
@@ -52,8 +43,7 @@ import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
-import { Output, resolveOutput } from "./voice/output-facet.ts";
-import { OutputSource } from "./voice/output-source.ts";
+import { useOutput } from "./voice/use-output.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
 
@@ -185,7 +175,7 @@ export function forgetAll(): void {
 }
 
 function startVoice(key: string, engine: VoiceEngine, trusted: boolean) {
-	if (engine.deviceObserver && (!trusted || document.visibilityState !== "visible")) return;
+	if (!engine.outputReady || !trusted || document.visibilityState !== "visible") return;
 	remembered.add(key);
 	refused.delete(key);
 	stopOthers(key, engine);
@@ -204,8 +194,7 @@ async function waitFor(key: string, engine: VoiceEngine): Promise<void> {
 	refused.delete(key);
 	live.changed();
 	try {
-		const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		for (const track of stream.getTracks()) track.stop();
+		await engine.probeInput();
 	} catch (error) {
 		engine.cancelPreparation();
 		remembered.delete(key);
@@ -262,7 +251,9 @@ function VoiceControl({
 	const blocked = engine.audioBlocked;
 	useEffect(() => {
 		if (!blocked) return;
-		const touched = () => engine.unblock();
+		const touched = (event: Event) => {
+			if (event.isTrusted) engine.unblock();
+		};
 		addEventListener("pointerdown", touched, { capture: true });
 		return () => removeEventListener("pointerdown", touched, { capture: true });
 	}, [blocked, engine]);
@@ -287,7 +278,8 @@ function VoiceControl({
 	const waiting = remembered.has(key) && !on;
 	const tap = on ? "toggle" : tapOf(setup?.state, waiting);
 	if (serviceHeld === undefined || tap === "none" || feed?.can.send === undefined) return null;
-	const wait = () => {
+	const wait = (trusted: boolean) => {
+		if (!engine.outputReady || !trusted || document.visibilityState !== "visible") return;
 		if (!remembered.has(key)) void waitFor(key, engine);
 	};
 	const forget = () => {
@@ -296,11 +288,12 @@ function VoiceControl({
 		live.changed();
 	};
 	const press = (event: { isTrusted: boolean }) => {
+		if (!engine.outputReady || !event.isTrusted || document.visibilityState !== "visible") return;
 		if (tap === "toggle") return toggle(event.isTrusted);
 		if (tap === "wait-quietly" && !remembered.has(key)) engine.prepareOutput(event.isTrusted);
 		if (tap === "forget") return forget();
 		refused.delete(key);
-		if (tap !== "ask") wait();
+		if (tap !== "ask") wait(event.isTrusted);
 		if (tap !== "wait-quietly") sheet.open(SETUP);
 	};
 	const toggle = (trusted: boolean) => {
@@ -338,7 +331,9 @@ function VoiceControl({
 					data-voice-mute={engine.muted ? "on" : "off"}
 					density="default"
 					hierarchy="tertiary"
-					onClick={() => engine.setMuted(engine.inputRequested)}
+					onClick={(event) => {
+						if (event.isTrusted) engine.setMuted(engine.inputRequested);
+					}}
 				>
 					{engine.muted ? <MicOffIcon /> : <MicIcon />}
 				</IconButton>
@@ -460,20 +455,17 @@ function useVoiceEngine({
 		[session, conversation],
 	);
 	useLayoutEffect(() => engine.diagnostics.attach({ session, conversation }), [engine, session, conversation]);
-	const offer = useRegistry(Output);
-	const source = useHeld(OutputSource, offer ? NO_PARAMS : undefined, ["allowed"]);
-	const connected = useRegistry(PageConnection) === "connected";
-	const output =
-		connected && source.kind === "ready" && source.held.data.allowed && offer ? resolveOutput(offer) : undefined;
-	useLayoutEffect(() => {
-		engine.setOutputParticipant(output);
-		return () => engine.setOutputParticipant(undefined);
-	}, [engine, output]);
+	const output = useOutput();
 	const key = `${session}#${conversation}`;
-	const devices = output?.devices;
-	const authorized = ready && feed?.can.send !== undefined && mode !== undefined;
+	const authorized = feed?.can.send !== undefined && mode !== undefined;
+	const usable = authorized ? output : null;
 	useLayoutEffect(() => {
-		if (!devices || !authorized) return;
+		if (usable === null && engine.managed) remembered.delete(key);
+		engine.setOutputParticipant(usable);
+	}, [engine, usable, key]);
+	const devices = usable?.devices;
+	useLayoutEffect(() => {
+		if (!devices || !ready) return;
 		const owner = new AbortController();
 		const scope = { session, conversation };
 		const idle = () => !owner.signal.aborted && engine.devicePhase === "stopped" && !othersRunning(key, engine);
@@ -515,7 +507,7 @@ function useVoiceEngine({
 			if (engine.selectedInput) remembered.delete(key);
 			engine.selectedInput = "";
 		};
-	}, [devices, authorized, session, conversation, key, engine]);
+	}, [devices, ready, session, conversation, key, engine]);
 	useEffect(() => {
 		live.engines.set(key, engine);
 		const mine = all.get(key) ?? new Set<VoiceEngine>();
@@ -534,7 +526,7 @@ function useVoiceEngine({
 	// touch), once somebody sees the page. Started a turn later: a mount taken back at once (StrictMode's replay) never
 	// starts a second microphone.
 	useEffect(() => {
-		if (!ready) return;
+		if (!ready || usable === null) return;
 		const start = () => {
 			if (document.hidden || !remembered.has(key) || engine.running || engine.phase === "error") return;
 			// One microphone per conversation in the page: a second composer of it (another pane) starts none.
@@ -546,7 +538,7 @@ function useVoiceEngine({
 			clearTimeout(starting);
 			document.removeEventListener("visibilitychange", start);
 		};
-	}, [engine, key, ready]);
+	}, [engine, key, ready, usable]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the engine reads the new feed through `now`.
 	useEffect(() => engine.rebind(), [engine, feed]);
 	// The person's voice reaches the room.

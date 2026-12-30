@@ -66,7 +66,7 @@ type Props = {
 	/** Why the microphone can't be used, asked for ahead. */
 	readonly refused: string | undefined;
 	/** Has voice mode start by itself (within the tap: the browser asks for the microphone now). */
-	readonly onWait: () => void;
+	readonly onWait: (trusted: boolean) => void;
 	readonly onForget: () => void;
 	readonly onClose: () => void;
 };
@@ -88,8 +88,8 @@ function Sheet({
 	const { t } = useMessages(messages);
 	const { setup, manage } = service.data;
 	const action = useAction(service);
-	const setUp = () => {
-		onWait();
+	const setUp = (event: { isTrusted: boolean }) => {
+		onWait(event.isTrusted);
 		void action.overlap((ctx) => service.plain.setUp(ctx));
 	};
 	const { state } = setup;

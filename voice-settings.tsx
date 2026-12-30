@@ -17,11 +17,13 @@ import {
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import { useLayoutEffect } from "react";
 import { languagesOf, PAUSES, resolved, SPEEDS } from "./choice.ts";
 import { ENGINE, PausePreference, type VoiceChoice, VoicePreference, VoiceService, type Voices } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { playSample, stopSample } from "./page-fetch.ts";
 import { useFailureText } from "./speech-failure.tsx";
+import { useOutput } from "./voice/use-output.ts";
 
 /** What the section reads of the speech service. */
 const SERVICE_READ = ["configured", "voices", "failure"] as const;
@@ -56,6 +58,10 @@ export function VoiceSection() {
 function Choices({ voices }: { readonly voices: Voices | null }) {
 	const { t } = useMessages(messages);
 	const sheet = useSheet();
+	const output = useOutput();
+	useLayoutEffect(() => {
+		if (output === null) stopSample();
+	}, [output]);
 	const [choice, setChoice] = usePreference(VoicePreference);
 	const [pause, setPause] = usePreference(PausePreference);
 	const action = useAction();
@@ -65,7 +71,7 @@ function Choices({ voices }: { readonly voices: Voices | null }) {
 	/** Saves `next` (the service's default: null) and plays it when asked. */
 	const save = (next: VoiceChoice | null, play: boolean) => {
 		void action.overlap((ctx) => setChoice(next, ctx));
-		if (play) playSample(resolved(voices, next));
+		if (play && output !== null) playSample(resolved(voices, next), output);
 	};
 	/** The current choice with `change`, as stored. */
 	const changed = (change: Partial<VoiceChoice>): VoiceChoice => {
