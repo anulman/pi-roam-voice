@@ -5,10 +5,6 @@
 // preparing speech, speaking) that pulses with the sound, beside a mute switch. A tap on the orb stops the speech while
 // an answer is read, lets blocked audio play, else turns voice mode off. The state and an error are its label and
 // title; under the composer only an error shows, while it lasts (`VoiceStatus`).
-//
-// The engine (`voice/engine.ts`, p2's) is one per conversation shown: leaving the conversation (another session, a
-// subagent's tab) releases the microphone. Each utterance becomes the person's message. The agent's answers are read
-// aloud in the person's voice. `VoiceMode` asks the session's worker for spoken answers while it runs.
 
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import {
