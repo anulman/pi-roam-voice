@@ -217,3 +217,38 @@
 	opacity: 0.6;
 	cursor: default;
 }
+.statusMic {
+	display: grid;
+	place-items: center;
+	border: none;
+	background: transparent;
+	color: var(--semantic-color-text-positive);
+	padding: 0;
+	inline-size: 40px;
+	block-size: 40px;
+	font-size: 16px;
+	border-radius: 50%;
+	cursor: pointer;
+}
+.statusMic[data-voice-indicator="muted"] {
+	color: var(--semantic-color-text-secondary);
+}
+.statusMic span {
+	display: grid;
+	place-items: center;
+	background: color-mix(in srgb, currentColor 12%, transparent);
+	inline-size: 33px;
+	block-size: 33px;
+	border-radius: 50%;
+}
+.statusPopup {
+	padding: 10px 14px;
+	max-inline-size: min(20rem, calc(100vw - 24px));
+	box-sizing: border-box;
+	overflow-wrap: anywhere;
+}
+.statusPopup a {
+	color: inherit;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}

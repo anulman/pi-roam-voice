@@ -21,15 +21,18 @@ import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type Action,
 	type Held,
+	Popover,
 	useAction,
 	useHeld,
 	useHost,
 	useLinks,
 	useMe,
 	useMessages,
+	usePopup,
 	useSheet,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useMainConversation, usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ComposerButtonProps, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -130,7 +133,7 @@ export function VoiceStatus({ where }: ComposerButtonProps) {
 	);
 }
 
-function MoveVoice({ active, target }: { active: Room; target: Room | undefined }) {
+function useVoiceLink(active: Room, target?: Room, close?: () => void) {
 	const { t } = useMessages(messages);
 	const session = useWorkspace(active.session, ["info"]);
 	const conversations = usePaneConversations(active.session);
@@ -151,25 +154,73 @@ function MoveVoice({ active, target }: { active: Room; target: Room | undefined 
 				? ["~side", "pi.subagents.pane", active.conversation]
 				: [],
 	} as const;
+	const label = t(active.engine?.muted ? "mutedIn" : "activeIn");
+	const link = (
+		<a
+			data-voice-return={close ? undefined : ""}
+			title={caption}
+			href={main.kind === "ready" ? links.href(chat, to) : undefined}
+			onClick={(event) => {
+				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+				event.preventDefault();
+				close?.();
+				if (target?.session === active.session && open) open(active.conversation);
+				else if (main.kind === "ready") links.open(chat, to);
+			}}
+		>
+			{caption}
+		</a>
+	);
+	return { caption, label, link };
+}
+
+function VoiceIndicator({ active }: { active: Room }) {
+	const popup = usePopup();
+	const { caption, label, link } = useVoiceLink(active, undefined, () => popup.onOpenChange(false));
+	const muted = active.engine?.muted;
+	return (
+		<TitleBarItem>
+			<Popover.Root popup={popup}>
+				<Popover.Trigger
+					className={styles.statusMic}
+					data-passive-status=""
+					data-voice-indicator={muted ? "muted" : "active"}
+					aria-label={`${label} ${caption}`}
+					openOnHover
+					delay={150}
+					onFocus={(event) => {
+						if (event.currentTarget.matches(":focus-visible")) popup.onOpenChange(true);
+					}}
+				>
+					<span>{muted ? <MicOffIcon /> : <MicIcon />}</span>
+				</Popover.Trigger>
+				<Popover.Portal>
+					<Popover.Positioner side="bottom" sideOffset={6}>
+						<Popover.Popup
+							className={styles.statusPopup}
+							initialFocus={false}
+							data-voice-indicator-popup=""
+							data-passive-status=""
+						>
+							<Popover.Title>
+								{label} {link}
+							</Popover.Title>
+						</Popover.Popup>
+					</Popover.Positioner>
+				</Popover.Portal>
+			</Popover.Root>
+		</TitleBarItem>
+	);
+}
+
+function MoveVoice({ active, target }: { active: Room; target: Room | undefined }) {
+	const { t } = useMessages(messages);
+	const { label, link } = useVoiceLink(active, target);
 	const source = active.engine;
 	if (!source?.running) return null;
 	return (
 		<span className={styles.away} data-voice-away="" aria-live="polite">
-			{t(source.muted ? "mutedIn" : "activeIn")}{" "}
-			<a
-				data-voice-return=""
-				title={caption}
-				href={main.kind === "ready" ? links.href(chat, to) : undefined}
-				onClick={(event) => {
-					if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-					event.preventDefault();
-					if (target?.session === active.session && open) open(active.conversation);
-					else if (main.kind === "ready") links.open(chat, to);
-				}}
-			>
-				{caption}
-			</a>
-			.{" "}
+			{label} {link}.{" "}
 			<button
 				type="button"
 				disabled={!canMove(source, target)}
@@ -356,6 +407,7 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 	useEffect(() => {
 		if (!blocked) return;
 		const touched = (event: Event) => {
+			if (event.target instanceof Element && event.target.closest("[data-passive-status]")) return;
 			if (event.isTrusted && document.visibilityState === "visible" && engine.outputReady) engine.unblock();
 		};
 		addEventListener("pointerdown", touched, { capture: true });
@@ -547,7 +599,17 @@ export function VoiceLifetime() {
 		},
 		[host],
 	);
-	return [...rooms.values()].map((room) => <VoiceBinding key={room.key} room={room} />);
+	const active = activeRoom();
+	return (
+		<>
+			{[...rooms.values()].map((room) => (
+				<VoiceBinding key={room.key} room={room} />
+			))}
+			{active && (active.engine?.devicePhase === "active" || active.engine?.devicePhase === "reconnecting") && (
+				<VoiceIndicator key={active.key} active={active} />
+			)}
+		</>
+	);
 }
 const detached = new Map<string, { binding: Session; host: object; person: string }>();
 
