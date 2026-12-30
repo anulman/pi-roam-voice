@@ -1,7 +1,7 @@
 export type DiagnosticSink = (code: `voice.${string}`) => void;
 export type DuplexEvent =
 	| { type: "input" | "reference"; samples: Float32Array; rate: number }
-	| { type: "speech" | "input-gap" | "muted" | "changed" | "ready" | "captured" | "blocked" | "stall" }
+	| { type: "speech" | "muted" | "changed" | "ready" | "captured" | "blocked" | "stall" }
 	| { type: "log"; message: string }
 	| { type: "input-ready"; trace: DiagnosticSink }
 	| { type: "level" | "ignore-until"; value: number }
