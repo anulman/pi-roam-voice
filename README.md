@@ -9,8 +9,7 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 
 - **Turn it on:** tap the microphone beside Send in a session. The first time, the browser asks for the microphone.
   The microphone becomes an orb: listening (breathing), hearing you (green), the agent working (spinning amber),
-  preparing speech (faint violet), speaking (violet). It pulses with the sound. Nothing shows under the composer while
-  voice mode works; an error shows there in plain words until it is fixed.
+  preparing speech (faint violet), speaking (violet). It pulses with the sound. Errors appear under the composer.
 - **Choose a microphone:** With compatible Pi Roam Audio, ask for audio devices while Voice is off. Pick an
   available input, then tap Start Voice in chat or the microphone beside Send. The choice lasts for this
   conversation's current control, not across reloads. A missing or unverifiable input fails instead of opening
@@ -25,10 +24,11 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 - **Headset mute:** Where the browser exposes microphone controls, the headset can mute and unmute Voice. If you mute with the on-screen button, use that button to unmute.
 - **On a phone:** the tap that turns voice mode on also unlocks the audio (iOS Safari plays audio only after a tap).
   The screen stays on while voice mode runs, where the browser can keep it on. If the browser holds the audio back
-  (after a locked screen, or after you come back to a conversation whose voice mode was on), the line says so and the
-  next tap anywhere lets it play.
-- Leaving a conversation suspends its voice mode; coming back starts it again until you turn it off. Closing the page
-  ends it.
+  after a locked screen, tap in the active conversation to let it play.
+- **Switch chats:** Voice stays in the original conversation on this page. Unless muted, your speech still goes
+  there. Other chat composers show its name. Tap the name to go back and control Voice, or **Move it here** to
+  end the old session and start in this chat with the same mute state. If the new microphone is denied, the
+  original session stays off. Closing the page ends Voice.
 
 ## Install
 

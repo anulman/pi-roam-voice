@@ -655,6 +655,7 @@ export class VoiceEngine {
 					online: () => this.#socket?.readyState === WebSocket.OPEN,
 				},
 				duplex,
+				muted,
 			);
 			if (capture.signal.aborted) return;
 			this.#monitor();

@@ -33,7 +33,6 @@ export class LocalDuplex implements DuplexDriver {
 	#micAudioContext: AudioContext | undefined;
 	#micSource: MediaStreamAudioSourceNode | undefined;
 	#micProcessor: ScriptProcessorNode | undefined;
-	/** The microphone is muted (each start begins unmuted). */
 	#muted = false;
 	#deviceMuted = false;
 	#unobserve?: () => void;
@@ -291,7 +290,8 @@ export class LocalDuplex implements DuplexDriver {
 		this.#connectInput(() => track === this.#micStream?.getAudioTracks()[0]);
 	}
 
-	async start(client: DuplexClient, duplex: boolean) {
+	async start(client: DuplexClient, duplex: boolean, muted = false) {
+		this.#muted = muted;
 		this.#signal.throwIfAborted();
 		this.#client = client;
 		if (duplex && !document.hidden) this.#restoreAudio = requestDuplex();

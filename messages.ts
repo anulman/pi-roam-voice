@@ -102,6 +102,10 @@ export const messages = voicePlugin.messages({
 		saved: "Saved",
 		notConfigured:
 			"Voice mode needs its speech server. An owner sets it up in Global's Settings, under Speech service.",
+		activeIn: "Voice is active in",
+		mutedIn: "Voice is muted in",
+		anotherChat: "another chat",
+		moveHere: "Move it here",
 		voiceOn: "Turn voice mode on",
 		voiceOff: "Turn voice mode off",
 		stopSpeaking: "Stop speaking",
@@ -243,6 +247,10 @@ export const messages = voicePlugin.messages({
 		saved: "Gespeichert",
 		notConfigured:
 			"Der Sprachmodus braucht seinen Sprachserver. Ein Besitzer richtet ihn in den Einstellungen von Global ein, unter Sprachdienst.",
+		activeIn: "Sprachmodus aktiv in",
+		mutedIn: "Stummgeschaltet in",
+		anotherChat: "anderem Chat",
+		moveHere: "Hierher wechseln",
 		voiceOn: "Sprachmodus einschalten",
 		voiceOff: "Sprachmodus ausschalten",
 		stopSpeaking: "Vorlesen stoppen",

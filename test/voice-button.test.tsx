@@ -28,7 +28,7 @@ import {
 import { voicesOf } from "../speech.ts";
 import { SpeechSettings } from "../speech-settings.tsx";
 import { troubleOf } from "../trouble.tsx";
-import { forgetAll, VoiceButton, VoiceStatus } from "../voice-button.tsx";
+import { forgetAll, VoiceButton, VoiceLifetime, VoiceStatus } from "../voice-button.tsx";
 import { VoiceSection } from "../voice-settings.tsx";
 import { tapOf } from "../voice-setup.tsx";
 import { FAKE_VOICES } from "./fake-speech.ts";
@@ -146,6 +146,7 @@ function Composer() {
 	const props = { where, insert: () => {}, focus: () => {} };
 	return (
 		<div>
+			<VoiceLifetime />
 			<VoiceButton {...props} />
 			<VoiceStatus {...props} />
 		</div>

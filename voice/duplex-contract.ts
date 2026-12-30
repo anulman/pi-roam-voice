@@ -26,7 +26,7 @@ export type DuplexDriver = {
 	readonly inputRequested: boolean;
 	readonly speaking: boolean;
 	readonly echoCancellation: boolean;
-	start(client: DuplexClient, duplex: boolean): Promise<void>;
+	start(client: DuplexClient, duplex: boolean, muted?: boolean): Promise<void>;
 	dispatch(command: DuplexCommand): void;
 	policyGuard(): () => void;
 };

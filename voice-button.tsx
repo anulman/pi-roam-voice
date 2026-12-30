@@ -4,7 +4,7 @@
 // unlocked in that tap); on, it is an orb showing what voice mode does (listening, hearing you, the agent working,
 // preparing speech, speaking) that pulses with the sound, beside a mute switch. A tap on the orb stops the speech while
 // an answer is read, lets blocked audio play, else turns voice mode off. The state and an error are its label and
-// title; under the composer only an error shows, while it lasts (`VoiceStatus`).
+// title. Another conversation shows the active room and the option to move Voice there.
 
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import {
@@ -24,22 +24,16 @@ import {
 	useAction,
 	useHeld,
 	useHost,
+	useLinks,
 	useMe,
 	useMessages,
 	useSheet,
+	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import {
-	type CSSProperties,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useReducer,
-	useRef,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { useMainConversation, usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
+import { type ComposerButtonProps, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
+import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { resolved } from "./choice.ts";
 import { PausePreference, VoiceActivity, VoiceMode, VoicePreference, VoiceService, type Voices } from "./contract.ts";
 import { MicIcon, MicOffIcon } from "./icons.tsx";
@@ -47,17 +41,27 @@ import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
+import { canMove, moveVoice } from "./voice/move.ts";
 import { orbAction } from "./voice/orb.ts";
 import { useOutput } from "./voice/use-output.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
 
-/**
- * The engines of the conversations shown in this page, by `session#conversation`, and a count of their changes: what
- * the line under the composer follows.
- */
+type Room = {
+	readonly key: string;
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+	views: number;
+	engine?: VoiceEngine;
+	ready?: boolean;
+	send?: boolean;
+};
+
+const rooms = new Map<string, Room>();
+function activeRoom() {
+	for (const room of rooms.values()) if (room.engine?.running) return room;
+}
 const live = {
-	engines: new Map<string, VoiceEngine>(),
 	listeners: new Set<() => void>(),
 	version: 0,
 	changed(): void {
@@ -75,18 +79,33 @@ const live = {
 /** What the line reads of the speech service. */
 const STATUS_READ = ["setup"] as const;
 
-/**
- * Under the composer: how far voice mode's setup is where it is waited for, and voice mode's error in its conversation,
- * while it lasts; nothing while voice mode works.
- */
 export function VoiceStatus({ where }: ComposerButtonProps) {
 	useSyncExternalStore(live.subscribe, () => live.version);
+	const { session, conversation } = where;
+	useLayoutEffect(() => {
+		if (session === undefined || conversation === undefined) return;
+		const key = `${session}#${conversation}`;
+		const room = rooms.get(key) ?? { key, session, conversation, views: 0 };
+		rooms.set(key, room);
+		room.views++;
+		live.changed();
+		return () => {
+			room.views--;
+			if (!room.views && room.engine?.devicePhase !== "active" && room.engine?.devicePhase !== "reconnecting") {
+				rooms.delete(key);
+				remembered.delete(key);
+			}
+			live.changed();
+		};
+	}, [session, conversation]);
 	const service = useHeld(VoiceService, NO_PARAMS, STATUS_READ);
 	const setup = service.kind === "ready" ? service.held.data.setup : undefined;
 	const setupText = useSetupText()(setup);
 	if (where.session === undefined || where.conversation === undefined) return null;
 	const key = `${where.session}#${where.conversation}`;
-	const engine = live.engines.get(key);
+	const active = activeRoom();
+	if (active && active.key !== key) return <MoveVoice active={active} target={rooms.get(key)} />;
+	const engine = rooms.get(key)?.engine;
 	const refusal = engine?.running ? undefined : refused.get(key);
 	if (engine !== undefined && !engine.running && (refusal !== undefined || (setupText && remembered.has(key)))) {
 		const failed = refusal !== undefined || setup?.state === "failed";
@@ -111,8 +130,72 @@ export function VoiceStatus({ where }: ComposerButtonProps) {
 	);
 }
 
-/** Every engine made in this page, by conversation (several composers may show one). */
-const all = new Map<string, Set<VoiceEngine>>();
+function MoveVoice({ active, target }: { active: Room; target: Room | undefined }) {
+	const { t } = useMessages(messages);
+	const session = useWorkspace(active.session, ["info"]);
+	const conversations = usePaneConversations(active.session);
+	const main = useMainConversation(active.session);
+	const row =
+		conversations.kind === "ready"
+			? conversations.conversations.find((c) => c.conversation === active.conversation)
+			: undefined;
+	const name = session.kind === "ready" ? session.held.data.info.name : undefined;
+	const caption = (row?.kind === "subagent" ? [name, row.name].filter(Boolean).join(" · ") : name) || t("anotherChat");
+	const links = useLinks();
+	const open = useOpenConversation();
+	const chat = { kind: "workspace", workspace: active.session } as const;
+	const to = {
+		kind: "piece",
+		piece:
+			main.kind === "ready" && main.main !== active.conversation
+				? ["~side", "pi.subagents.pane", active.conversation]
+				: [],
+	} as const;
+	const source = active.engine;
+	if (!source?.running) return null;
+	return (
+		<span className={styles.away} data-voice-away="" aria-live="polite">
+			{t(source.muted ? "mutedIn" : "activeIn")}{" "}
+			<a
+				data-voice-return=""
+				title={caption}
+				href={main.kind === "ready" ? links.href(chat, to) : undefined}
+				onClick={(event) => {
+					if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+					event.preventDefault();
+					if (target?.session === active.session && open) open(active.conversation);
+					else if (main.kind === "ready") links.open(chat, to);
+				}}
+			>
+				{caption}
+			</a>
+			.{" "}
+			<button
+				type="button"
+				disabled={!canMove(source, target)}
+				data-voice-move=""
+				onClick={(event) => {
+					if (
+						!event.isTrusted ||
+						document.visibilityState !== "visible" ||
+						activeRoom() !== active ||
+						active.engine !== source ||
+						!target?.engine ||
+						rooms.get(target.key) !== target
+					)
+						return;
+					const next = target.engine;
+					moveVoice(source, target, (muted) => {
+						remembered.delete(active.key);
+						startVoice(target.key, next, true, muted);
+					});
+				}}
+			>
+				{t("moveHere")}
+			</button>
+		</span>
+	);
+}
 
 /** A page can show several conversations, and the orb can show only one speaker at a time. */
 export function contributeVoiceActivity(host: FacetHost<PiRoamPrincipal>): void {
@@ -122,9 +205,9 @@ export function contributeVoiceActivity(host: FacetHost<PiRoamPrincipal>): void 
 		const activity = self.writable<VoiceActivity>({ userSpeaking: false, agentSpeaking: false });
 		self.contribute(VoiceActivity, activity);
 		const update = () => {
-			const engines = [...all.values()].flatMap((group) => [...group]);
-			const userSpeaking = engines.some((engine) => engine.userSpeaking);
-			const agentSpeaking = engines.some((engine) => engine.phase === "speaking");
+			const engine = activeRoom()?.engine;
+			const userSpeaking = engine?.userSpeaking ?? false;
+			const agentSpeaking = engine?.phase === "speaking";
 			if (userSpeaking !== activity.value.userSpeaking || agentSpeaking !== activity.value.agentSpeaking)
 				activity.set({ userSpeaking, agentSpeaking });
 		};
@@ -138,26 +221,12 @@ export function contributeVoiceActivity(host: FacetHost<PiRoamPrincipal>): void 
 	});
 }
 
-/** Whether another engine of conversation `key` runs: its microphone would hear the same answers. */
-function othersRunning(key: string, engine: VoiceEngine): boolean {
-	return [...(all.get(key) ?? [])].some((other) => other !== engine && other.running);
-}
-
-/** Stops the other engines of conversation `key`: one microphone and one playback per conversation. */
-function stopOthers(key: string, engine: VoiceEngine): void {
-	for (const other of all.get(key) ?? []) if (other !== engine) other.stop("other");
-}
-
-/** The composer's voice control: only in a session's conversation. */
-export function VoiceButton({ where }: ComposerButtonProps) {
-	if (where.session === undefined || where.conversation === undefined) return null;
-	return (
-		<VoiceControl
-			key={`${where.session}#${where.conversation}`}
-			conversation={where.conversation}
-			session={where.session}
-		/>
-	);
+export function VoiceButton({ where: { session, conversation } }: ComposerButtonProps) {
+	useSyncExternalStore(live.subscribe, () => live.version);
+	const room = rooms.get(`${session}#${conversation}`);
+	const active = activeRoom();
+	if (!room?.engine || (active && active !== room)) return null;
+	return <VoiceControl key={room.key} room={room} engine={room.engine} />;
 }
 
 /** What the control reads of the speech service: how far it is set up, and its voices (the engine's choice). */
@@ -169,11 +238,6 @@ const NO_READ = [] as const;
 /** The service's one object. */
 const NO_PARAMS = {};
 
-/**
- * The conversations whose voice mode is on in this page (`session#conversation`): leaving one suspends it (the
- * microphone, the room and the audio let go). A shared microphone never starts on a return visit;
- * closing the page forgets everything.
- */
 const remembered = new Set<string>();
 
 /** Why voice mode can't start or ended, by conversation: the microphone refused ahead, its models removed. */
@@ -185,11 +249,24 @@ export function forgetAll(): void {
 	refused.clear();
 }
 
+function mayStart(key: string, engine: VoiceEngine, trusted: boolean) {
+	const room = rooms.get(key);
+	return (
+		trusted &&
+		document.visibilityState === "visible" &&
+		room?.engine === engine &&
+		room.views > 0 &&
+		room.send &&
+		engine.outputReady &&
+		!activeRoom()
+	);
+}
+
 function startVoice(key: string, engine: VoiceEngine, trusted: boolean, muted = false) {
-	if (!engine.outputReady || !trusted || document.visibilityState !== "visible") return;
-	remembered.add(key);
+	if (!mayStart(key, engine, trusted)) return;
+	remembered.delete(key);
 	refused.delete(key);
-	stopOthers(key, engine);
+
 	void engine.start({ duplex: true, trusted, muted });
 }
 
@@ -214,15 +291,8 @@ async function waitFor(key: string, engine: VoiceEngine): Promise<void> {
 	}
 }
 
-function VoiceControl({
-	session,
-	conversation,
-}: {
-	readonly session: SessionId;
-	readonly conversation: ConversationKey;
-}) {
-	// What this page remembers of its conversations (a wait for voice mode, a refused microphone) shows here too.
-	useSyncExternalStore(live.subscribe, () => live.version);
+function VoiceBinding({ room }: { room: Room }) {
+	const { session, conversation, key } = room;
 	const { t } = useMessages(messages);
 	const params = useMemo(() => ({ session, conversation }), [session, conversation]);
 	const service = useHeld(VoiceService, NO_PARAMS, SERVICE_READ);
@@ -233,17 +303,42 @@ function VoiceControl({
 	const mode = modeHold.kind === "ready" ? modeHold.held.can.send : undefined;
 	const setup = serviceHeld?.data.setup;
 	const ready = setup?.state === "ready";
-	const setupText = useSetupText()(setup);
-	const sheet = useSheet();
+
 	const [choice] = usePreference(VoicePreference);
 	const [pause] = usePreference(PausePreference);
 	const voices = serviceHeld?.data.voices ?? null;
 	const engine = useVoiceEngine({ session, conversation, feed, serviceHeld, voices, choice, mode, ready });
-	const key = `${session}#${conversation}`;
-
+	const send = feed?.can.send !== undefined && mode !== undefined;
+	useLayoutEffect(() => {
+		if (room.engine !== engine) return;
+		room.ready = ready;
+		room.send = send;
+		live.changed();
+	}, [room, ready, send, engine]);
 	// The person's pause reaches the room (again after each welcome: the engine keeps it).
 	useEffect(() => engine.setPause(pause), [engine, pause]);
 
+	// Its models were removed while it listened: it ends here with a sentence, and starts nowhere by itself.
+	const removed = engine.running && setup?.state === "unasked";
+	const removedText = t("removedWhileOn");
+	useEffect(() => {
+		if (!removed) return;
+		remembered.clear();
+		refused.set(key, removedText);
+		engine.stop("removed");
+		live.changed();
+	}, [removed, removedText, engine, key]);
+
+	return null;
+}
+
+function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
+	const { t } = useMessages(messages);
+	const service = useHeld(VoiceService, NO_PARAMS, STATUS_READ);
+	const setup = service.kind === "ready" ? service.held.data.setup : undefined;
+	const setupText = useSetupText()(setup);
+	const sheet = useSheet();
+	const { key, ready } = room;
 	// The orb follows the sound frame by frame, outside React.
 	const orb = useRef<HTMLSpanElement>(null);
 	const on = engine.running;
@@ -257,8 +352,6 @@ function VoiceControl({
 		return () => cancelAnimationFrame(frame);
 	}, [on, engine]);
 
-	// While the audio is held back (no gesture yet: a voice mode started again on coming back, a locked screen), the
-	// next touch anywhere lets it play.
 	const blocked = engine.audioBlocked;
 	useEffect(() => {
 		if (!blocked) return;
@@ -269,17 +362,6 @@ function VoiceControl({
 		return () => removeEventListener("pointerdown", touched, { capture: true });
 	}, [blocked, engine]);
 
-	// Its models were removed while it listened: it ends here with a sentence, and starts nowhere by itself.
-	const removed = on && setup?.state === "unasked";
-	const removedText = t("removedWhileOn");
-	useEffect(() => {
-		if (!removed) return;
-		remembered.clear();
-		refused.set(key, removedText);
-		engine.stop("removed");
-		live.changed();
-	}, [removed, removedText, engine, key]);
-
 	// It became ready with the sheet open: voice mode starts, the sheet has nothing more to say.
 	const open = sheet.isOpen(SETUP);
 	useEffect(() => {
@@ -288,9 +370,9 @@ function VoiceControl({
 
 	const waiting = remembered.has(key) && !on;
 	const tap = on ? "toggle" : tapOf(setup?.state, waiting);
-	if (!on && (serviceHeld === undefined || tap === "none" || feed?.can.send === undefined)) return null;
+	if (!on && (service.kind !== "ready" || tap === "none" || !room.send)) return null;
 	const wait = (trusted: boolean) => {
-		if (!engine.outputReady || !trusted || document.visibilityState !== "visible") return;
+		if (!mayStart(key, engine, trusted)) return;
 		if (!remembered.has(key)) void waitFor(key, engine);
 	};
 	const forget = () => {
@@ -447,6 +529,15 @@ function createSession(session: SessionId, conversation: ConversationKey, initia
 type Session = ReturnType<typeof createSession>;
 const remounting = new WeakSet<object>();
 export function VoiceLifetime() {
+	useSyncExternalStore(live.subscribe, () => live.version);
+	useLayoutEffect(() => {
+		for (const room of rooms.values()) {
+			if (!room.views && !room.engine?.running) {
+				rooms.delete(room.key);
+				live.changed();
+			}
+		}
+	});
 	const host = useHost();
 	useLayoutEffect(
 		() => () => {
@@ -456,7 +547,7 @@ export function VoiceLifetime() {
 		},
 		[host],
 	);
-	return null;
+	return [...rooms.values()].map((room) => <VoiceBinding key={room.key} room={room} />);
 }
 const detached = new Map<string, { binding: Session; host: object; person: string }>();
 
@@ -475,7 +566,6 @@ function useVoiceEngine({
 	mode,
 	ready,
 }: EngineInputs): VoiceEngine {
-	const [, changed] = useReducer((count: number) => count + 1, 0);
 	// The conversation's calls (sends, stops, the view's watch) may be out together, a send while one is out included
 	// (`overlap`, as the composer's); the room's address is the service's.
 	const { overlap: run } = useAction(feed);
@@ -496,6 +586,7 @@ function useVoiceEngine({
 	const scope = useRef({ person, ready, usable });
 	useLayoutEffect(() => {
 		now.current = { feed, serviceHeld, voices, choice, run, ask, mode };
+		if (engine.running && person !== scope.current.person) engine.stop("authority");
 		scope.current = { person, ready, usable };
 	});
 	useLayoutEffect(() => {
@@ -518,27 +609,26 @@ function useVoiceEngine({
 			return;
 		}
 
-		live.engines.set(key, engine);
-		const mine = all.get(key) ?? new Set<VoiceEngine>();
-		mine.add(engine);
-		all.set(key, mine);
+		const room = rooms.get(key);
+		if (!room) return;
+		room.engine = engine;
 		return () => {
-			if (live.engines.get(key) === engine) live.engines.delete(key);
 			const leave = () => {
-				mine.delete(engine);
-				if (!mine.size) all.delete(key);
+				if (room.engine === engine) room.engine = undefined;
 				engine.stop("unmount");
 				live.changed();
 			};
 			const { person, ready, usable } = scope.current;
 
-			if (engine.managed) remembered.delete(key);
-			if (person && ready && mine.size === 1 && engine.canReattach(usable)) {
+			remembered.delete(key);
+			if (person && ready && engine.canReattach(usable)) {
 				const entry = { binding, person, host };
 				detached.set(key, entry);
 				queueMicrotask(() => {
-					if (detached.get(key) === entry) detached.delete(key);
-					if (live.engines.get(key) !== engine) leave();
+					if (detached.get(key) === entry) {
+						detached.delete(key);
+						leave();
+					}
 				});
 			} else leave();
 		};
@@ -550,16 +640,17 @@ function useVoiceEngine({
 		};
 	}, [engine, key]);
 	useLayoutEffect(() => {
-		if (usable === null && engine.managed) remembered.delete(key);
+		if (usable === null) remembered.delete(key);
 		engine.setOutputParticipant(usable);
+		live.changed();
 	}, [engine, usable, key]);
-	useLayoutEffect(() => usable?.continuity?.subscribe(changed), [usable]);
+	useLayoutEffect(() => usable?.continuity?.subscribe(live.changed), [usable]);
 	const devices = usable?.devices;
 	useLayoutEffect(() => {
 		if (!devices || !ready) return;
 		const owner = new AbortController();
 		const scope = { session, conversation };
-		const idle = () => !owner.signal.aborted && engine.devicePhase === "stopped" && !othersRunning(key, engine);
+		const idle = () => !owner.signal.aborted && engine.devicePhase === "stopped" && !activeRoom();
 		const accept = (event: Event) =>
 			idle() &&
 			event instanceof Event &&
@@ -600,15 +691,16 @@ function useVoiceEngine({
 			engine.selectedInput = "";
 		};
 	}, [devices, ready, session, conversation, key, engine]);
-	// Back on a conversation whose voice mode was on, or ready after a wait for it: it starts (blocked audio waits for a
-	// touch), once somebody sees the page. Started a turn later: a mount taken back at once (StrictMode's replay) never
-	// starts a second microphone.
+	// Defer a pending setup start past StrictMode replay.
 	useEffect(() => {
 		if (!ready || usable === null) return;
 		const start = () => {
 			if (document.hidden || !remembered.has(key) || engine.running || engine.phase === "error") return;
-			// One microphone per conversation in the page: a second composer of it (another pane) starts none.
-			if (!othersRunning(key, engine)) void engine.start();
+
+			if (!activeRoom()) {
+				remembered.delete(key);
+				void engine.start();
+			}
 		};
 		const starting = setTimeout(start);
 		document.addEventListener("visibilitychange", start);
@@ -628,7 +720,7 @@ function useVoiceEngine({
 	const language = running ? resolved(voices, choice).language : undefined;
 	useEffect(() => {
 		if (mode === undefined) return;
-		if (!running && (!wasOn.has(mode) || othersRunning(key, engine))) return;
+		if (!running && !wasOn.has(mode)) return;
 		if (running) wasOn.add(mode);
 		else wasOn.delete(mode);
 		void switchRun((ctx) => mode.set({ on: running, ...(language === undefined ? {} : { language }) }, ctx)).then(
@@ -636,7 +728,7 @@ function useVoiceEngine({
 				if (done.kind === "failed") reportError("badlogic.voice: voice mode's switch", done.error);
 			},
 		);
-	}, [mode, running, language, switchRun, key, engine]);
+	}, [mode, running, language, switchRun]);
 	return engine;
 }
 
