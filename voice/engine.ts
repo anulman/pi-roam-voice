@@ -471,6 +471,7 @@ export class VoiceEngine {
 			case "reference":
 				return this.#bargeInDetector.handlePlaybackAudio(event.samples, event.rate);
 			case "changed":
+				this.deviceObserver?.changed();
 				return this.#update();
 			case "log":
 				return this.#log(event.message);

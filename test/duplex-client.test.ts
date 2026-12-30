@@ -22,6 +22,7 @@ it("keeps pending setup, capture, mute and revocation on the verified participan
 	const start = Promise.withResolvers<void>();
 	const revoked = new AbortController();
 	let owner: AbortSignal | undefined;
+	let client: DuplexClient | undefined;
 	const events: string[] = [];
 	const driver: DuplexDriver = {
 		signal: revoked.signal,
@@ -37,7 +38,8 @@ it("keeps pending setup, capture, mute and revocation on the verified participan
 			assert.equal(id, "chosen");
 			events.push("probe");
 		},
-		start(_client: DuplexClient, id) {
+		start(active: DuplexClient, id) {
+			client = active;
 			assert.equal(id, "chosen");
 			events.push("start");
 			return start.promise;
@@ -70,7 +72,14 @@ it("keeps pending setup, capture, mute and revocation on the verified participan
 	await engine.probeInput();
 	const opening = engine.start();
 	await engine.start();
+	let changes = 0;
+	engine.deviceObserver = { changed: () => changes++, refresh: () => {}, captured: () => {} };
 	engine.setMuted(true);
+	assert.ok(client);
+	client.emit({ type: "muted" });
+	assert.equal(changes, 0);
+	client.emit({ type: "changed" });
+	assert.equal(changes, 1);
 	assert.deepEqual(events, ["prepare", "probe", "start", "mute"]);
 	revoked.abort();
 	assert.ok(owner?.aborted);
