@@ -1,5 +1,10 @@
 export const prefix = "pi-room-proof:";
-export type Monitor = { check(): boolean; hold(): boolean; verify(): Promise<boolean>; release(): void };
+export type Monitor = {
+	check(): boolean;
+	hold(): boolean;
+	verify(signal?: AbortSignal): Promise<boolean>;
+	release(): void;
+};
 export class RoomProof {
 	#state: "idle" | "enrolling" | "ready" | "held" | "verified" | "ended" = "idle";
 	#pending?: { nonce: string; resolve: (ok: boolean) => void };
@@ -24,7 +29,7 @@ export class RoomProof {
 		return new Promise<boolean>((resolve) => {
 			const nonce = crypto.randomUUID();
 			this.#pending = { nonce, resolve };
-			socket.send(prefix + nonce);
+			if (socket.readyState === WebSocket.OPEN) socket.send(prefix + nonce);
 		});
 	}
 	receive(value: string) {

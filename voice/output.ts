@@ -6,6 +6,7 @@ import type { Monitor } from "./room-proof.ts";
 
 export type OutputParticipant = {
 	readonly continuity?: { readonly state: "live" | "held" | "closed"; subscribe(listener: () => void): () => void };
+	hold?(signal: AbortSignal): boolean;
 	monitor?(signal: AbortSignal, proof: Monitor): void;
 	devices?: ProviderDevices;
 	openDuplex(signal: AbortSignal): AudioDriver;

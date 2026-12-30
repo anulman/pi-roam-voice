@@ -229,6 +229,40 @@ export class VoiceEngine {
 	#ownerRoom?: string;
 	#awaitingOwner = false;
 	#proof = new RoomProof();
+	#rejoin?: PromiseWithResolvers<boolean> & { dialing: boolean };
+	get #held() {
+		return !!this.#rejoin || this.#proof.held;
+	}
+	#holdRoom() {
+		if (!this.#output?.participant.hold || this.#rejoin) return false;
+		if (this.#held) return true;
+		const driver = this.#output.active;
+		if (!driver?.muted || driver.inputRequested || !this.#proof.enrolled) return false;
+		if (this.#output.participant.hold(driver.signal)) return true;
+		this.stop("room");
+		return false;
+	}
+	#retireRoom() {
+		const socket = this.#socket;
+		this.#socket = undefined;
+		this.#proof.end();
+		this.#rejoin?.resolve(false);
+		this.#rejoin = { ...Promise.withResolvers<boolean>(), dialing: false };
+		socket?.close();
+	}
+	async #verifyRoom(signal?: AbortSignal) {
+		const prior = this.#proof;
+		if (this.#socket && (await prior.verify(this.#socket))) return true;
+		const rejoin = this.#rejoin;
+		if (signal?.aborted || !rejoin || rejoin.dialing || prior !== this.#proof || this.#socket) return false;
+		rejoin.dialing = true;
+		const address = await this.#room.address(() => {
+			if (this.#rejoin === rejoin) this.stop("authority");
+		});
+		if (this.#rejoin !== rejoin) return false;
+		this.#open(address);
+		return rejoin.promise;
+	}
 	#freshInput = false;
 	#monitor() {
 		const driver = this.#output?.active;
@@ -241,10 +275,15 @@ export class VoiceEngine {
 		const check = () => {
 			if (!this.#running || this.#output?.active !== driver || driver.signal.aborted) return reject("route");
 			if (!driver.muted || driver.inputRequested) return reject("input");
-			if (!this.#proof.enrolled) return reject("enrollment");
+			if (!this.#rejoin && !this.#proof.enrolled) return reject("enrollment");
 			if (!this.#ownerRoom || this.#awaitingOwner) return reject("owner");
-			if (this.#socket?.readyState !== WebSocket.OPEN) return reject("socket");
+			if (!participant.hold && this.#socket?.readyState !== WebSocket.OPEN) return reject("socket");
 			return true;
+		};
+		let attempt: AbortSignal | undefined;
+		const interrupt = () => {
+			attempt = undefined;
+			if (this.#held) this.#retireRoom();
 		};
 		participant.monitor(driver.signal, {
 			check,
@@ -260,13 +299,25 @@ export class VoiceEngine {
 				this.#muteCurrent("connection lost");
 				return check();
 			},
-			verify: () => (check() && this.#socket ? this.#proof.verify(this.#socket) : Promise.resolve(false)),
+			verify: async (signal) => {
+				if (attempt || !check() || signal?.aborted || !this.#held) return false;
+				attempt = signal;
+				signal?.addEventListener("abort", interrupt, { once: true, signal: driver.signal });
+				return (await this.#verifyRoom(signal)) && !signal?.aborted;
+			},
 			release: () => {
-				if (!check()) throw Error("Room lost");
+				if (!check() || this.#socket?.readyState !== WebSocket.OPEN) throw Error("Room lost");
 				const view = this.#currentView();
 				if (view) this.#prime(view, "on return");
 				else this.#baseline = undefined;
 				this.#proof.release();
+				attempt?.removeEventListener("abort", interrupt);
+				attempt = undefined;
+				if (this.#rejoin) {
+					this.#rejoin = undefined;
+					this.#sendPause();
+					this.voiceChanged();
+				}
 			},
 		});
 	}
@@ -534,7 +585,7 @@ export class VoiceEngine {
 	 * unfinished utterance.
 	 */
 	setMuted(muted: boolean): void {
-		if (this.#proof.held && !muted) return;
+		if (this.#held && !muted) return;
 		this.diagnostics.emit(muted ? "voice.manual-mute" : "voice.manual-return");
 		this.#driver?.dispatch({ type: "mute", muted });
 	}
@@ -669,7 +720,7 @@ export class VoiceEngine {
 
 	/** Resumes blocked audio; call from a user gesture (a tap on the orb). */
 	unblock(): void {
-		if (this.#proof.held) return;
+		if (this.#held) return;
 		this.#driver?.dispatch({ type: "unblock" });
 	}
 
@@ -681,8 +732,10 @@ export class VoiceEngine {
 	}
 
 	#release(): void {
-		if (this.#proof.held) this.forget?.();
+		if (this.#held) this.forget?.();
 		this.#proof.end();
+		this.#rejoin?.resolve(false);
+		this.#rejoin = undefined;
 		this.#freshInput = false;
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = false;
@@ -817,17 +870,21 @@ export class VoiceEngine {
 		socket.onmessage = (event) => {
 			if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
 			if (event.data instanceof ArrayBuffer) {
-				if (!this.#proof.held) this.#onAudio(new Uint8Array(event.data));
+				if (!this.#held) this.#onAudio(new Uint8Array(event.data));
 				return;
 			}
 			try {
 				if (typeof event.data === "string" && event.data.startsWith(prefix)) {
-					const held = this.#proof.held;
-					if (!this.#proof.receive(event.data.slice(prefix.length)) && held) this.stop("proof");
+					const held = this.#held;
+					if (!this.#proof.receive(event.data.slice(prefix.length))) {
+						if (held) this.stop("proof");
+					} else if (this.#rejoin && this.#proof.hold()) {
+						this.#rejoin.resolve(this.#proof.verify(socket));
+					}
 					return;
 				}
 				const message = JSON.parse(String(event.data)) as RoomEvent;
-				if (this.#proof.held && message.type !== "welcome" && !message.type.startsWith("member_")) return;
+				if (this.#held && message.type !== "welcome" && !message.type.startsWith("member_")) return;
 				if (message.type === "welcome") {
 					if (welcomed) {
 						this.diagnostics.emit("voice.welcome.duplicate");
@@ -839,13 +896,14 @@ export class VoiceEngine {
 				if (message.type === "welcome" && this.#ownerRoom && this.#output?.participant?.monitor)
 					this.#proof.enroll(socket);
 			} catch (error) {
-				if (this.#proof.held) return this.stop("message");
+				if (this.#held) return this.stop("message");
 				console.error("[voice] bad room event", error);
 			}
 		};
 		socket.onerror = () => {
 			if (this.#socket !== socket) return;
-			if (this.#proof.held) return this.stop("socket");
+			if (this.#holdRoom() || !this.#running) return;
+			if (this.#held) return this.stop("socket");
 			this.#proof.end();
 			console.error("[voice] speech service socket error");
 			this.diagnostics.emit("voice.room.error");
@@ -865,7 +923,12 @@ export class VoiceEngine {
 			else if (event.code === 1000) this.diagnostics.emit("voice.room-close.normal");
 			else if (event.code !== 1008 && event.code !== UNSET_CODE) this.diagnostics.emit("voice.room-close.other");
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
-			if (this.#proof.held || (event.code === 1008 && this.#output?.participant?.monitor)) {
+			if (event.code === 1006 && this.#holdRoom()) {
+				this.#retireRoom();
+				return;
+			}
+			if (!this.#running) return;
+			if (this.#held || (event.code === 1008 && this.#output?.participant?.monitor)) {
 				this.forget?.();
 				return this.stop("room");
 			}
@@ -893,7 +956,7 @@ export class VoiceEngine {
 
 	/** Sends `command` to the room (dropped while it is not connected). */
 	#send(command: RoomCommand): void {
-		if (this.#proof.held) return;
+		if (this.#held) return;
 		if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(command));
 	}
 
@@ -925,7 +988,7 @@ export class VoiceEngine {
 	}
 
 	#denyReturn() {
-		if (this.#proof.held) return this.stop("authority");
+		if (this.#held) return this.stop("authority");
 		this.#proof.end();
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = true;
@@ -973,6 +1036,10 @@ export class VoiceEngine {
 			}
 			const same = event.room === this.#ownerRoom && event.you.id === this.#me;
 			const returning = this.#awaitingOwner && same;
+			if (this.#rejoin && !same) {
+				this.stop("authority");
+				return;
+			}
 			if (this.#ownerRoom && !same) {
 				this.diagnostics.emit("voice.welcome.unverified");
 				this.#output?.active?.dispatch({ type: "deny" });
@@ -984,6 +1051,7 @@ export class VoiceEngine {
 			this.#clearError();
 			this.#me = event.you.id;
 			this.#members = members;
+			if (this.#rejoin) return;
 			this.#sendPause();
 			if (this.#producer()) this.#sendConfig();
 			// Joined mid-utterance: its remaining audio follows.
@@ -1100,7 +1168,7 @@ export class VoiceEngine {
 	/** pibot's sendMicAudio. */
 	#microphone(input: Float32Array, sampleRate: number): void {
 		// Muted: nothing is sent, and the barge-in detector neither buffers nor listens.
-		if (this.muted || this.#proof.held) {
+		if (this.muted || this.#held) {
 			if (!this.#playing) this.level = 0;
 			return;
 		}
@@ -1169,7 +1237,7 @@ export class VoiceEngine {
 	}
 
 	#onView(view: ConversationView | null): void {
-		if (!view || this.#proof.held) return;
+		if (!view || this.#held) return;
 		const live = view.docs["pi.live"] as
 			| { run?: unknown; tools?: { status?: string; result?: unknown }[] }
 			| undefined;

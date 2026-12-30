@@ -11,6 +11,7 @@ class Room {
 	readyState = 1;
 	sent: string[] = [];
 	onmessage?: (event: { data: string | ArrayBuffer }) => void;
+	onerror?: () => void;
 	onclose?: (event: { code: number; reason: string }) => void;
 	send(text: string) {
 		this.sent.push(text);
@@ -27,7 +28,9 @@ class Room {
 }
 const self = { id: "test", role: "owner", connections: 1 };
 const welcome = { type: "welcome", room: "fixture", you: { ...self, connectionId: "one" }, members: [self] };
-function setup(t: TestContext) {
+function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, producer = false) {
+	let opened = 0,
+		addresses = 0;
 	const page = Object.assign(new EventTarget(), { visibilityState: "visible", hidden: false });
 	let room!: Room, proof!: Monitor, client!: DuplexClient;
 	for (const [name, value] of Object.entries({
@@ -52,22 +55,24 @@ function setup(t: TestContext) {
 	}
 	const events: string[] = [];
 	const engine = new VoiceEngine(
-		{ address: async () => "/test" },
+		{ address: async (deny) => (addresses++ && rejoin ? rejoin(deny) : "/test") },
 		() => undefined,
-		() => ({ voice: "", speed: 1 }),
+		() => ({ voice: producer ? "chosen" : "", speed: 1 }),
 		() => {},
-		() => false,
+		() => producer,
 	);
 	t.after(() => engine.stop());
 	let muted = false;
 	engine.setOutputParticipant({
 		continuity: { state: "live", subscribe: () => () => {} },
+		hold: rejoin ? (signal) => !signal.aborted && proof.hold() : undefined,
 		monitor(signal, monitor) {
 			assert.ok(!signal.aborted);
 			proof = monitor;
 		},
 		preview: () => assert.fail(),
 		openDuplex(signal) {
+			opened++;
 			return {
 				signal,
 				echoCancellation: true,
@@ -99,7 +104,7 @@ function setup(t: TestContext) {
 		await engine.start();
 		await Promise.resolve();
 		room.event(welcome);
-		return { engine, room, proof, client, events, page, start };
+		return { engine, room, proof, client, events, page, start, latest: () => room, opens: () => opened };
 	}
 	return start();
 }
@@ -251,4 +256,139 @@ it("keeps equivalent refreshes but remembers transient access, agent and deploym
 		invalidate();
 		assert.notEqual(guard(), before);
 	}
+});
+
+async function muted(t: TestContext, address = async (_deny: () => void) => "/fresh") {
+	const session = await setup(t, address);
+	session.room.event(`${prefix}ready`);
+	session.engine.setMuted(true);
+	return session;
+}
+for (const order of ["speech first", "Chord first", "while verifying", "closing", "error first"])
+	it(`rejoins muted on the original duplex: ${order}`, async (t) => {
+		const { engine, room, proof, client, events, latest, opens } = await muted(t);
+		if (order === "closing") room.readyState = 2;
+		if (order === "error first") room.onerror?.();
+		if (order !== "speech first" && order !== "error first") assert.ok(proof.hold());
+		const pending = order === "while verifying" || order === "closing" ? proof.verify() : undefined;
+		room.close();
+		assert.ok(proof.check());
+		const result = pending ?? proof.verify();
+		await new Promise((resolve) => setImmediate(resolve));
+		const next = latest();
+		assert.notEqual(next, room);
+		room.event(`${prefix}ended`);
+		next.event({ ...welcome, current: { id: "obsolete", sampleRate: 24000 } });
+		next.event(`${prefix}ready`);
+		const nonce = next.sent.at(-1)!;
+		assert.match(nonce, /^pi-room-proof:[0-9a-f-]{36}$/);
+		engine.setMuted(false);
+		client.emit({ type: "input", rate: 16000, samples: new Float32Array(1600) });
+		next.event({ type: "final", text: "obsolete", ms: 5 });
+		next.event(new Uint8Array([2, 1, 65, 0, 0, 0]).buffer);
+		assert.deepEqual(next.sent, [`${prefix}enroll`, nonce]);
+		assert.equal(engine.heard, undefined);
+		assert.ok(!events.includes("start") && !events.includes("human"));
+		next.event(nonce);
+		assert.ok(await result);
+		proof.release();
+		assert.ok(engine.muted && engine.running);
+		assert.equal(opens(), 1);
+		engine.setMuted(false);
+		client.emit({ type: "input", rate: 16000, samples: new Float32Array(1600) });
+		const frame: unknown = next.sent.at(-1);
+		assert.ok(frame instanceof Int16Array);
+		engine.stop();
+	});
+for (const cause of ["policy", "forbidden", "foreign", "stale", "stop", "lost again", "pagehide"])
+	it(`refuses muted rejoin: ${cause}`, async (t) => {
+		const { room, engine, proof, latest, page } = await muted(t, async (deny) => {
+			if (cause === "forbidden") deny();
+			return "/fresh";
+		});
+		if (cause === "policy") {
+			room.onerror?.();
+			room.onclose?.({ code: 1008, reason: "" });
+			assert.ok(!engine.running);
+			return;
+		}
+		room.close();
+		const result = proof.verify();
+		if (cause === "stop") engine.stop();
+		await new Promise((resolve) => setImmediate(resolve));
+		const next = latest();
+		if (cause === "stop" || cause === "forbidden") assert.equal(next, room);
+		next.event({ ...welcome, room: cause === "foreign" ? "elsewhere" : welcome.room });
+		next.event(`${prefix}ready`);
+		if (cause === "stale") next.event(prefix + crypto.randomUUID());
+		if (cause === "lost again") next.close();
+		if (cause === "pagehide") page.dispatchEvent(new Event("pagehide"));
+		next.event(next.sent.at(-1));
+		assert.equal(await result, false);
+		assert.ok(!engine.running);
+	});
+
+for (const stage of ["old proof", "address", "welcome", "challenge"])
+	it(`supersedes a lost connection during ${stage}`, async (t) => {
+		const wait = Promise.withResolvers<string>();
+		let addresses = 0;
+		const { engine, room, latest, proof, opens } = await muted(t, async () =>
+			++addresses === 1 && stage === "address" ? wait.promise : "/next",
+		);
+		const first = new AbortController();
+		if (stage === "old proof") assert.ok(proof.hold());
+		else room.close();
+		const prior = proof.verify(first.signal);
+		await new Promise((resolve) => setImmediate(resolve));
+		const stale = latest();
+		if (stage === "challenge") {
+			stale.event(welcome);
+			stale.event(`${prefix}ready`);
+		}
+		first.abort();
+		assert.ok(proof.check());
+		const pending = proof.verify(new AbortController().signal);
+		await new Promise((resolve) => setImmediate(resolve));
+		const next = latest();
+		assert.notEqual(next, stale);
+		wait.resolve("/obsolete");
+		assert.equal(await prior, false);
+		stale.event(welcome);
+		stale.event(stale.sent.at(-1));
+		assert.equal(next, latest());
+		next.event(welcome);
+		next.event(`${prefix}ready`);
+		next.event(next.sent.at(-1));
+		assert.ok(await pending);
+		proof.release();
+		assert.equal(opens(), 1);
+		assert.ok(engine.running && engine.muted);
+		engine.stop();
+	});
+
+it("applies only the current room settings after a fresh authenticated release", async (t) => {
+	const { room, latest, engine, proof } = await setup(t, async () => "/fresh", true);
+	room.event(`${prefix}ready`);
+	engine.setMuted(true);
+	engine.setPause(1);
+	room.close();
+	const result = proof.verify();
+	await new Promise((resolve) => setImmediate(resolve));
+	const next = latest();
+	next.event(welcome);
+	engine.setPause(2);
+	engine.voiceChanged();
+	next.event(`${prefix}ready`);
+	next.event(next.sent.at(-1));
+	assert.ok(await result);
+	assert.equal(next.sent.length, 2);
+	proof.release();
+	assert.deepEqual(
+		next.sent.slice(2).map((s) => JSON.parse(s)),
+		[
+			{ type: "vad", silence: 2 },
+			{ type: "config", voice: "chosen", speed: 1 },
+		],
+	);
+	engine.stop();
 });
