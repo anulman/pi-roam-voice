@@ -58,6 +58,18 @@ export const RoomLease = voicePlugin.local("room-lease", {
 	params: { session: SessionId, caller: CallerKey },
 	members: { guard: str() },
 });
+export function roomEpoch() {
+	let previous = "",
+		key = "";
+	return (route: string, answer: { agentThing: string; ticks: readonly string[] } | null) => {
+		const current = route && answer?.ticks.includes("send") ? JSON.stringify([route, answer.agentThing]) : "";
+		if (previous !== current) {
+			previous = current;
+			key = current ? crypto.randomUUID() : "";
+		}
+		return key;
+	};
+}
 export function serveRoomLease(host: FacetHost<PiRoamPrincipal>) {
 	host.serve(RoomLease, ({ session, caller }, self) => {
 		const runtime = self.registry(ServerRuntime);
@@ -67,11 +79,10 @@ export function serveRoomLease(host: FacetHost<PiRoamPrincipal>) {
 		const matched = self.derive([sources, switches, owed], ([list, rows, changes]) =>
 			deployment(list, rows, changes),
 		);
+		const epoch = roomEpoch();
 		const access = self.get(SessionAccess, { session, callerKey: caller }).answer;
 		return {
-			guard: self.derive([matched, access], ([route, answer]) =>
-				route && answer?.ticks.includes("send") ? crypto.randomUUID() : "",
-			),
+			guard: self.derive([matched, access], ([route, answer]) => epoch(route, answer)),
 		};
 	});
 }

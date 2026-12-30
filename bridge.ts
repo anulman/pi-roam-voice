@@ -159,7 +159,9 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 			lease = () =>
 				!!key && ref.guard.value === key && sends(access.value) && upstream.readyState === WebSocket.OPEN;
 			if (!lease()) return revoke();
-			watch.start(async () => revoke());
+			watch.start(async (call) => {
+				if (call.kind !== "value" || call.retired || call.value !== key) revoke();
+			});
 			void watch.closed.then(() => {
 				if (lease) revoke();
 			});
