@@ -140,7 +140,7 @@ function othersRunning(key: string, engine: VoiceEngine): boolean {
 
 /** Stops the other engines of conversation `key`: one microphone and one playback per conversation. */
 function stopOthers(key: string, engine: VoiceEngine): void {
-	for (const other of all.get(key) ?? []) if (other !== engine) other.stop();
+	for (const other of all.get(key) ?? []) if (other !== engine) other.stop("other");
 }
 
 /** The composer's voice control: only in a session's conversation. */
@@ -265,7 +265,7 @@ function VoiceControl({
 		if (!removed) return;
 		remembered.clear();
 		refused.set(key, removedText);
-		engine.stop();
+		engine.stop("removed");
 		live.changed();
 	}, [removed, removedText, engine, key]);
 
@@ -302,7 +302,7 @@ function VoiceControl({
 		if (engine.reading) return engine.interrupt();
 		if (engine.running) {
 			remembered.delete(key);
-			engine.stop();
+			engine.stop("button");
 		} else {
 			startVoice(key, engine, trusted);
 		}
@@ -521,7 +521,7 @@ function useVoiceEngine({
 		all.set(key, mine);
 		return () => {
 			// Leaving the conversation suspends its voice mode; it stays remembered.
-			engine.stop();
+			engine.stop("unmount");
 			if (live.engines.get(key) === engine) live.engines.delete(key);
 			mine.delete(engine);
 			if (mine.size === 0) all.delete(key);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
+import { bindDiagnosticSink } from "../diagnostics.ts";
 import type { DuplexClient } from "../voice/duplex-contract.ts";
 import { VoiceEngine } from "../voice/engine.ts";
 import { type Monitor, prefix } from "../voice/room-proof.ts";
@@ -103,6 +104,33 @@ async function open(t: TestContext) {
 	assert.ok(proof.hold());
 	return { engine, room, proof, client, events, page };
 }
+
+for (const cause of ["route", "room"])
+	it(`diagnostics distinguish ${cause} loss from a muted hold rejection`, async (t) => {
+		const { engine, room, client, proof } = await open(t);
+		const scope = { session: "test", conversation: "room" };
+		const codes: string[] = [];
+		const recording = new AbortController();
+		t.after(engine.diagnostics.attach(scope));
+		t.after(() => recording.abort());
+		assert.ok(bindDiagnosticSink((code) => codes.push(code), recording.signal, scope));
+		assert.equal(proof.hold(), false);
+		const trace = client.trace();
+		trace("voice.track.ended");
+		trace("voice.not-declared");
+		if (cause === "route") engine.setOutputParticipant(null);
+		else room.close();
+		assert.equal(engine.running, false);
+		recording.abort();
+		trace("voice.processor.stale");
+		assert.deepEqual(codes, [
+			"voice.hold.proof",
+			"voice.track.ended",
+			...(cause === "room" ? ["voice.room-close", "voice.room-close.abnormal"] : []),
+			`voice.stop.${cause}`,
+			"voice.stop",
+		]);
+	});
 
 it("quarantines room input, output and stale transcripts until fresh proof, retaining mute", async (t) => {
 	const { engine, room, proof, client, events } = await open(t);
