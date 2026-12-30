@@ -68,13 +68,9 @@ export function serveRoomLease(host: FacetHost<PiRoamPrincipal>) {
 			deployment(list, rows, changes),
 		);
 		const access = self.get(SessionAccess, { session, callerKey: caller }).answer;
-		const epoch = self.writable<string>(crypto.randomUUID());
-		const revoke = () => epoch.set(crypto.randomUUID());
-		self.on(matched, revoke);
-		self.on(access, revoke);
 		return {
-			guard: self.derive([matched, access, epoch], ([route, answer, key]) =>
-				route && answer?.ticks.includes("send") ? key : "",
+			guard: self.derive([matched, access], ([route, answer]) =>
+				route && answer?.ticks.includes("send") ? crypto.randomUUID() : "",
 			),
 		};
 	});
