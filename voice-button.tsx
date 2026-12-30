@@ -176,20 +176,22 @@ function useVoiceLink(active: Room, target?: Room, close?: () => void) {
 
 function VoiceIndicator({ active }: { active: Room }) {
 	const popup = usePopup();
+	const trigger = useRef<HTMLButtonElement>(null);
 	const { caption, label, link } = useVoiceLink(active, undefined, () => popup.onOpenChange(false));
 	const muted = active.engine?.muted;
 	return (
 		<TitleBarItem>
 			<Popover.Root popup={popup}>
 				<Popover.Trigger
+					ref={trigger}
 					className={styles.statusMic}
 					data-passive-status=""
 					data-voice-indicator={muted ? "muted" : "active"}
 					aria-label={`${label} ${caption}`}
 					openOnHover
-					delay={150}
+					delay={0}
 					onFocus={(event) => {
-						if (event.currentTarget.matches(":focus-visible")) popup.onOpenChange(true);
+						if (!popup.open && event.currentTarget.matches(":focus-visible")) popup.onOpenChange(true);
 					}}
 				>
 					<span>{muted ? <MicOffIcon /> : <MicIcon />}</span>
@@ -197,6 +199,9 @@ function VoiceIndicator({ active }: { active: Room }) {
 				<Popover.Portal>
 					<Popover.Positioner side="bottom" sideOffset={6}>
 						<Popover.Popup
+							onKeyDown={(event) => {
+								if (event.key === "Escape") trigger.current?.focus();
+							}}
 							className={styles.statusPopup}
 							initialFocus={false}
 							data-voice-indicator-popup=""
