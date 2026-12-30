@@ -59,7 +59,7 @@ Voice works on its own when Audio is absent or switched off. To share playback, 
 first. In **Plugins → Add plugin**, enter:
 
 ```text
-https://github.com/anulman/pi-roam-audio@3d2cf69062fa45242b058b793a66a52c51913a4a
+https://github.com/anulman/pi-roam-audio@d367dd4feafecb790556d3a623b36669cdf5b2d6
 ```
 
 Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
