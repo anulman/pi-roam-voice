@@ -8,7 +8,7 @@ import { Output, registerOutput, resolveOutput } from "../voice/output-facet.ts"
 import { outputRepository, outputRevision } from "../voice/output-source.ts";
 
 it("only allows the installed playback commit, not another ref at the same repository", () => {
-	const commit = "dad9068c22cad37570ba0a1634f49076991054bc";
+	const commit = "cbd80d5ca4dedae21fba30c13db739982d335084";
 	const url = "https://github.com/anulman/pi-roam-audio";
 	const running = { kind: "git", url, ref: { kind: "commit" }, commit } as const;
 	const source: ListedSource = {
