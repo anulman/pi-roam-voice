@@ -3,6 +3,7 @@ import { it, type TestContext } from "node:test";
 import { bindDiagnosticSink } from "../diagnostics.ts";
 import type { DuplexClient } from "../voice/audio-contract.ts";
 import { VoiceEngine } from "../voice/engine.ts";
+import type { OutputParticipant } from "../voice/output.ts";
 import { type Monitor, prefix } from "../voice/room-proof.ts";
 import { PendingTranscripts } from "../voice/transcripts.ts";
 
@@ -63,7 +64,7 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 	);
 	t.after(() => engine.stop());
 	let muted = false;
-	engine.setOutputParticipant({
+	const participant: OutputParticipant = {
 		continuity: { state: "live", subscribe: () => () => {} },
 		hold: rejoin ? (signal) => !signal.aborted && proof.hold() : undefined,
 		monitor(signal, monitor) {
@@ -99,15 +100,31 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 				},
 			};
 		},
-	});
+	};
+	engine.setOutputParticipant(participant);
 	async function start() {
 		await engine.start();
 		await Promise.resolve();
 		room.event(welcome);
-		return { engine, room, proof, client, events, page, start, latest: () => room, opens: () => opened };
+		return { engine, participant, room, proof, client, events, page, start, latest: () => room, opens: () => opened };
 	}
 	return start();
 }
+
+it("only the enrolled, live route may keep the same session across a page remount", async (t) => {
+	const { engine, participant, room, opens } = await setup(t);
+	assert.equal(engine.canReattach(participant), false);
+	room.event(`${prefix}ready`);
+	assert.equal(engine.canReattach(participant), true);
+	engine.setMuted(true);
+	assert.equal(engine.canReattach({ ...participant }), false);
+	assert.equal(engine.canReattach(null), false);
+	assert.equal(engine.canReattach(participant), true);
+	assert.equal(engine.muted, true);
+	assert.equal(opens(), 1);
+	engine.stop("button");
+	assert.equal(engine.canReattach(participant), false);
+});
 
 it("sends the first microphone frame after stopping and immediately restarting during managed speech", async (t) => {
 	t.mock.method(Date, "now", () => 10000);

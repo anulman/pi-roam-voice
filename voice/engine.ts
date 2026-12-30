@@ -353,6 +353,26 @@ export class VoiceEngine {
 		const output = this.#output;
 		return output !== null && (!output?.participant.continuity || output.participant.continuity.state === "live");
 	}
+	canReattach(participant: OutputParticipant | null | undefined) {
+		if (
+			!this.#running ||
+			this.#devicePhase !== "active" ||
+			!this.#ownerRoom ||
+			this.#awaitingOwner ||
+			this.#socket?.readyState !== WebSocket.OPEN
+		)
+			return false;
+		if (this.#output === undefined) return participant === undefined;
+		const output = this.#output;
+		return (
+			!!output?.active &&
+			output.participant === participant &&
+			!output.active.signal.aborted &&
+			this.outputReady &&
+			this.#proof.enrolled &&
+			!this.#held
+		);
+	}
 	get managed() {
 		return !!this.#output;
 	}

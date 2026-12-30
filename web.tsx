@@ -3,7 +3,7 @@
 // switches, and the texts.
 
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { CheckRow, CloudIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { CheckRow, CloudIcon, pageHold, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -14,13 +14,14 @@ import { messages } from "./messages.ts";
 import { voicePlugin } from "./plugin.ts";
 import { SETTINGS_READ, SpeechSettings } from "./speech-settings.tsx";
 import { registerOutput } from "./voice/output-facet.ts";
-import { contributeVoiceActivity, VoiceButton, VoiceStatus } from "./voice-button.tsx";
+import { contributeVoiceActivity, VoiceButton, VoiceLifetime, VoiceStatus } from "./voice-button.tsx";
 import { VoiceSection } from "./voice-settings.tsx";
 
 export default defineFacet((host, self) => {
 	inspect(host, self);
 	contributeVoiceActivity(host);
 	registerOutput(host, self);
+	pageHold(self, VoiceLifetime);
 	composerPart(self, { slot: "controls", part: voicePlugin.id("mic"), component: VoiceButton });
 	composerPart(self, { slot: "below", part: voicePlugin.id("status"), component: VoiceStatus });
 	preferenceSection(self, {
