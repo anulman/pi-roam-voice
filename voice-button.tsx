@@ -43,6 +43,7 @@ import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
+import { orbAction } from "./voice/orb.ts";
 import { useOutput } from "./voice/use-output.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
@@ -252,7 +253,7 @@ function VoiceControl({
 	useEffect(() => {
 		if (!blocked) return;
 		const touched = (event: Event) => {
-			if (event.isTrusted) engine.unblock();
+			if (event.isTrusted && document.visibilityState === "visible" && engine.outputReady) engine.unblock();
 		};
 		addEventListener("pointerdown", touched, { capture: true });
 		return () => removeEventListener("pointerdown", touched, { capture: true });
@@ -277,7 +278,7 @@ function VoiceControl({
 
 	const waiting = remembered.has(key) && !on;
 	const tap = on ? "toggle" : tapOf(setup?.state, waiting);
-	if (serviceHeld === undefined || tap === "none" || feed?.can.send === undefined) return null;
+	if (!on && (serviceHeld === undefined || tap === "none" || feed?.can.send === undefined)) return null;
 	const wait = (trusted: boolean) => {
 		if (!engine.outputReady || !trusted || document.visibilityState !== "visible") return;
 		if (!remembered.has(key)) void waitFor(key, engine);
@@ -288,8 +289,9 @@ function VoiceControl({
 		live.changed();
 	};
 	const press = (event: { isTrusted: boolean }) => {
-		if (!engine.outputReady || !event.isTrusted || document.visibilityState !== "visible") return;
+		if (!event.isTrusted || document.visibilityState !== "visible" || engine.running !== on) return;
 		if (tap === "toggle") return toggle(event.isTrusted);
+		if (!engine.outputReady) return;
 		if (tap === "wait-quietly" && !remembered.has(key)) engine.prepareOutput(event.isTrusted);
 		if (tap === "forget") return forget();
 		refused.delete(key);
@@ -297,16 +299,19 @@ function VoiceControl({
 		if (tap !== "wait-quietly") sheet.open(SETUP);
 	};
 	const toggle = (trusted: boolean) => {
-		if (engine.running && engine.audioBlocked) return engine.unblock();
-		// While an answer is read, a tap stops only that; another turns voice mode off.
-		if (engine.reading) return engine.interrupt();
-		if (engine.running) {
-			remembered.delete(key);
-			engine.stop("button");
-		} else {
-			startVoice(key, engine, trusted);
+		switch (orbAction(engine, on)) {
+			case "unblock":
+				return engine.unblock();
+			case "interrupt":
+				return engine.interrupt();
+			case "stop":
+				remembered.delete(key);
+				return engine.stop("button");
+			case "start":
+				return startVoice(key, engine, trusted);
 		}
 	};
+	const action = orbAction(engine, on);
 	const phase = engine.phase;
 	const state = engine.waiting > 0 ? t("waiting", engine.waiting) : t(phaseKey(phase));
 	const error = engine.error;
@@ -316,9 +321,9 @@ function VoiceControl({
 		? error === undefined
 			? off
 			: `${t("error")}: ${error}. ${t("voiceOn")}`
-		: engine.audioBlocked
+		: action === "unblock"
 			? t("unblock")
-			: engine.reading
+			: action === "interrupt"
 				? `${title}. ${t("stopSpeaking")}`
 				: `${title}. ${t("voiceOff")}`;
 	return (
@@ -469,6 +474,7 @@ function useVoiceEngine({
 		if (usable === null && engine.managed) remembered.delete(key);
 		engine.setOutputParticipant(usable);
 	}, [engine, usable, key]);
+	useLayoutEffect(() => usable?.continuity?.subscribe(changed), [usable]);
 	const devices = usable?.devices;
 	useLayoutEffect(() => {
 		if (!devices || !ready) return;
