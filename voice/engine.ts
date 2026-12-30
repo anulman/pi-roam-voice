@@ -42,6 +42,7 @@ import {
 	type RoomEvent,
 	type RoomMember,
 } from "./protocol.ts";
+import { prefix, RoomProof } from "./room-proof.ts";
 import { isStopCommand, SpeechChunker } from "./speech-text.ts";
 import { PendingTranscripts, voiceMessage } from "./transcripts.ts";
 
@@ -215,13 +216,54 @@ export class VoiceEngine {
 		this.deviceObserver?.changed();
 	}
 	readonly #output = new OutputParticipation();
+	forget?: () => void;
+	#proof = new RoomProof();
+	#freshInput = false;
+	#monitor() {
+		const driver = this.#output.driver;
+		const participant = this.#output.participant;
+		if (!driver || !participant?.monitor) return;
+		const check = () =>
+			this.#running &&
+			this.#output.driver === driver &&
+			!driver.signal.aborted &&
+			driver.muted &&
+			!driver.inputRequested &&
+			this.#proof.enrolled &&
+			!!this.#ownerRoom &&
+			!this.#awaitingOwner &&
+			this.#socket?.readyState === WebSocket.OPEN;
+		participant.monitor(driver.signal, {
+			check,
+			hold: () => {
+				if (!check() || !this.#proof.hold()) return false;
+				this.forget?.();
+				this.#transcripts.clear();
+				this.#interruption.reset();
+				this.#freshInput = true;
+				this.#talking.clear();
+				this.#sentences.clear();
+				this.#muteCurrent("connection lost");
+				return check();
+			},
+			verify: () => (check() && this.#socket ? this.#proof.verify(this.#socket) : Promise.resolve(false)),
+			release: () => {
+				if (!check()) throw Error("Room lost");
+				const view = this.#currentView();
+				if (view) this.#prime(view, "on return");
+				else this.#baseline = undefined;
+				this.#proof.release();
+			},
+		});
+	}
 	setOutputParticipant(participant: OutputParticipant | null | undefined) {
 		if (this.#output.participant === participant) return;
 		this.stop();
 		this.#output.participant = participant;
 	}
 	get outputReady() {
-		return this.#output.participant !== null;
+		const participant = this.#output.participant;
+		return participant !== null && (!participant?.continuity || participant.continuity.state === "live");
 	}
 	get managed() {
 		return !!this.#output.participant;
@@ -369,6 +411,11 @@ export class VoiceEngine {
 		this.diagnostics.emit(
 			event.type === "pagehide" ? "voice.hide.exit" : document.hidden ? "voice.hide" : "voice.hide.return",
 		);
+		if (event.type === "pagehide" && this.#output.participant?.continuity) {
+			this.forget?.();
+			this.stop();
+			return;
+		}
 		if (document.visibilityState === "hidden") {
 			this.#flush();
 			return;
@@ -445,6 +492,7 @@ export class VoiceEngine {
 	 * unfinished utterance.
 	 */
 	setMuted(muted: boolean): void {
+		if (this.#proof.held && !muted) return;
 		this.diagnostics.emit(muted ? "voice.manual-mute" : "voice.manual-return");
 		this.#output.driver?.dispatch({ type: "mute", muted });
 	}
@@ -476,7 +524,10 @@ export class VoiceEngine {
 			driver.signal.addEventListener(
 				"abort",
 				() => {
-					if (this.#running && this.#output.driver === driver) this.stop();
+					if (this.#running && this.#output.driver === driver) {
+						this.forget?.();
+						this.stop();
+					}
 				},
 				{ once: true },
 			);
@@ -504,6 +555,7 @@ export class VoiceEngine {
 				inputId,
 			);
 			if (!this.#running || capture !== this.#capture) return;
+			this.#monitor();
 			await this.#lockScreen();
 		} catch (error) {
 			if (capture === this.#capture) this.#fail(microphoneError(error));
@@ -570,10 +622,14 @@ export class VoiceEngine {
 
 	/** Resumes blocked audio; call from a user gesture (a tap on the orb). */
 	unblock(): void {
+		if (this.#proof.held) return;
 		this.#log("unblock tapped");
 		this.#output.driver?.dispatch({ type: "unblock" });
 	}
 	#release(): void {
+		if (this.#proof.held) this.forget?.();
+		this.#proof.end();
+		this.#freshInput = false;
 		this.#phaseChanged("stopping");
 		this.#output.cancel();
 		this.#capture++;
@@ -684,6 +740,7 @@ export class VoiceEngine {
 		const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${address}`);
 		socket.binaryType = "arraybuffer";
 		this.#socket = socket;
+		this.#proof = new RoomProof();
 		this.#firstSend = trace;
 		socket.onopen = () => {
 			if (this.#socket !== socket) return;
@@ -695,11 +752,17 @@ export class VoiceEngine {
 		socket.onmessage = (event) => {
 			if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return;
 			if (event.data instanceof ArrayBuffer) {
-				this.#onAudio(new Uint8Array(event.data));
+				if (!this.#proof.held) this.#onAudio(new Uint8Array(event.data));
 				return;
 			}
 			try {
+				if (typeof event.data === "string" && event.data.startsWith(prefix)) {
+					const held = this.#proof.held;
+					if (!this.#proof.receive(event.data.slice(prefix.length)) && held) this.stop();
+					return;
+				}
 				const message = JSON.parse(String(event.data)) as RoomEvent;
+				if (this.#proof.held && message.type !== "welcome" && !message.type.startsWith("member_")) return;
 				if (message.type === "welcome") {
 					if (welcomed) {
 						this.diagnostics.emit("voice.welcome.duplicate");
@@ -708,12 +771,17 @@ export class VoiceEngine {
 					welcomed = true;
 				}
 				this.#onEvent(message);
+				if (message.type === "welcome" && this.#ownerRoom && this.#output.participant?.monitor)
+					this.#proof.enroll(socket);
 			} catch (error) {
+				if (this.#proof.held) return this.stop();
 				console.error("[voice] bad room event", error);
 			}
 		};
 		socket.onerror = () => {
 			if (this.#socket !== socket) return;
+			if (this.#proof.held) return this.stop();
+			this.#proof.end();
 			console.error("[voice] speech service socket error");
 			this.diagnostics.emit("voice.room.error");
 			this.#log("socket error");
@@ -728,6 +796,11 @@ export class VoiceEngine {
 						: "voice.room-close",
 			);
 			this.#log(`socket closed: ${event.code} ${event.reason}`);
+			if (this.#proof.held || (event.code === 1008 && this.#output.participant?.monitor)) {
+				this.forget?.();
+				return this.stop();
+			}
+			this.#proof.end();
 			this.#socket = undefined;
 			this.#phaseChanged("reconnecting");
 			this.#awaitingOwner = true;
@@ -751,6 +824,7 @@ export class VoiceEngine {
 
 	/** Sends `command` to the room (dropped while it is not connected). */
 	#send(command: RoomCommand): void {
+		if (this.#proof.held) return;
 		if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(command));
 	}
 
@@ -782,12 +856,22 @@ export class VoiceEngine {
 	}
 
 	#denyReturn() {
+		if (this.#proof.held) return this.stop();
+		this.#proof.end();
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = true;
 		this.#output.driver?.dispatch({ type: "deny" });
 	}
 
 	#onEvent(event: RoomEvent): void {
+		if (
+			this.#freshInput &&
+			(event.type === "final" ||
+				event.type === "interim" ||
+				event.type === "speech_end" ||
+				(event.type === "speech_start" && this.muted))
+		)
+			return;
 		if (event.type === "welcome") {
 			this.diagnostics.emit("voice.welcome");
 			if (
@@ -868,6 +952,7 @@ export class VoiceEngine {
 			if (event.on) this.#talking.add(event.participant);
 			else this.#talking.delete(event.participant);
 		} else if (event.type === "speech_start") {
+			if (!this.muted) this.#freshInput = false;
 			this.#log(`speech_start${this.#speaking() ? " (while speaking)" : ""}`);
 			this.#userSpeaking = !this.muted;
 			this.#interruption.speechStart();
@@ -946,7 +1031,7 @@ export class VoiceEngine {
 	/** pibot's sendMicAudio. */
 	#microphone(input: Float32Array, sampleRate: number): void {
 		// Muted: nothing is sent, and the barge-in detector neither buffers nor listens.
-		if (this.muted) {
+		if (this.muted || this.#proof.held) {
 			if (!this.#playing) this.level = 0;
 			return;
 		}
@@ -1016,7 +1101,7 @@ export class VoiceEngine {
 	}
 
 	#onView(view: ConversationView | null): void {
-		if (!view) return;
+		if (!view || this.#proof.held) return;
 		const live = view.docs["pi.live"] as
 			| { run?: unknown; tools?: { status?: string; result?: unknown }[] }
 			| undefined;

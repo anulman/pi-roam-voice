@@ -22,7 +22,9 @@ import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, Http, type HttpRequest, People, SessionAccess } from "@earendil-works/pi-roam/v1/server";
 import { MAX_SPEAK_TEXT, ROOM_PATH } from "./contract.ts";
 import { voicePlugin } from "./plugin.ts";
+import { RoomLease, serveRoomLease } from "./room-lease.ts";
 import { usableSpeech, withToken } from "./speech.ts";
+import { prefix } from "./voice/room-proof.ts";
 
 /** A browser's text commands the room takes (anything else is dropped): p2's voice protocol, the owner's. */
 const COMMANDS = new Set(["reset", "vad", "config", "speak", "cancel"]);
@@ -41,6 +43,7 @@ const open = new Map<string, number>();
 
 /** Serves the voice room's socket on `host`. */
 export function serveBridge(host: FacetHost<PiRoamPrincipal>): void {
+	serveRoomLease(host);
 	contribute(host, voicePlugin.id("bridge"), (self) => {
 		self.contribute(Http, {
 			sockets: {
@@ -109,6 +112,8 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 		socket.close(UNSET_CODE, "The speech service isn't set up, or isn't pi-speech: see Global's Settings");
 		return;
 	}
+	const room = roomOf(session!, conversation!, person);
+	const owner = person.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "person";
 	const name = await personName(ctx, person);
 	const upstream = await withToken(
 		speech,
@@ -118,8 +123,8 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 			new WebSocket(`${speech.url.replace(/^http/, "ws")}/room`, {
 				headers: {
 					Authorization: `Bearer ${token}`,
-					"X-Room": roomOf(session!, conversation!, person),
-					"X-Participant-Id": person.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "person",
+					"X-Room": room,
+					"X-Participant-Id": owner,
 					"X-Participant-Name": encodeURIComponent(name.slice(0, 64)),
 					"X-Participant-Role": "owner",
 				},
@@ -129,9 +134,44 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 	// Commands sent before the service answers wait for it (microphone frames are dropped: a few ms).
 	const early: string[] = [];
 	let closed = false;
+	let welcome = false;
+	let enrolled = false;
+	let lease: (() => boolean) | undefined;
+	let stop: (() => void) | undefined;
+	const revoke = () => {
+		lease = undefined;
+		stop?.();
+		stop = undefined;
+		if (!closed && socket.readyState === socket.OPEN) socket.send(`${prefix}ended`);
+	};
+	const enroll = async () => {
+		if (enrolled || !welcome) return revoke();
+		enrolled = true;
+		try {
+			const ref = await ctx.get(RoomLease, { session: session as SessionId, caller: callerKey(principal) });
+			const watch = await ref.guard.watch(ctx);
+			if (closed) {
+				void watch.stop();
+				return;
+			}
+			stop = () => void watch.stop();
+			const key = watch.value;
+			lease = () =>
+				!!key && ref.guard.value === key && sends(access.value) && upstream.readyState === WebSocket.OPEN;
+			if (!lease()) return revoke();
+			watch.start(async () => revoke());
+			void watch.closed.then(() => {
+				if (lease) revoke();
+			});
+			socket.send(`${prefix}ready`);
+		} catch {
+			revoke();
+		}
+	};
 	const close = (code = 1000, reason = "") => {
 		if (closed) return;
 		closed = true;
+		revoke();
 		void access.stop().catch(() => {});
 		uncount();
 		try {
@@ -142,15 +182,28 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 		} catch {}
 	};
 	access.start(async (call) => {
-		if (call.kind === "value" && !sends(call.value)) close(1008, "Access ended");
+		if (call.kind !== "value" || call.retired || !sends(call.value)) close(1008, "Access ended");
 	});
+	void access.closed.then(() => close(1008, "Access ended"));
 	upstream.addEventListener("open", () => {
 		for (const command of early.splice(0)) upstream.send(command);
 	});
 	upstream.addEventListener("message", (event) => {
 		if (socket.readyState !== socket.OPEN) return;
-		if (typeof event.data === "string") socket.send(event.data);
-		else socket.send(new Uint8Array(event.data as ArrayBuffer), { binary: true });
+		if (typeof event.data === "string") {
+			if (event.data.startsWith(prefix)) return close(1008, "Invalid speech frame");
+			if (!welcome) {
+				try {
+					const message = JSON.parse(event.data);
+					welcome =
+						message?.type === "welcome" &&
+						message.room === room &&
+						message.you?.id === owner &&
+						message.you.role === "owner";
+				} catch {}
+			}
+			socket.send(event.data);
+		} else socket.send(new Uint8Array(event.data as ArrayBuffer), { binary: true });
 	});
 	upstream.addEventListener("close", (event) =>
 		close(1011, event.code === 1008 || event.code === 1013 ? event.reason.slice(0, 120) : "Speech service closed"),
@@ -163,11 +216,20 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 			return;
 		}
 		const text = data.toString();
+		if (text.startsWith(prefix)) {
+			const proof = text.slice(prefix.length);
+			if (proof === "enroll") return void enroll();
+			try {
+				if (/^[a-f0-9-]{36}$/.test(proof) && lease?.()) return socket.send(text);
+			} catch {}
+			return revoke();
+		}
 		if (!isCommand(text)) return;
 		if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
 		else if (upstream.readyState === WebSocket.CONNECTING && early.length < 64) early.push(text);
 	});
 	socket.on("close", () => close());
+	if (socket.readyState !== socket.OPEN) close();
 }
 
 /** Whether `text` is a command the room takes from its owner (`COMMANDS`), a sentence no longer than the service's. */

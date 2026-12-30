@@ -4,19 +4,32 @@ import { Output, resolveOutput } from "./output-facet.ts";
 import { OutputSource } from "./output-source.ts";
 
 const NO_PARAMS = {};
-export function useOutput() {
+export function useOutput(retain = false) {
 	const offer = useRegistry(Output);
 	const connected = useRegistry(PageConnection) === "connected";
-	const source = useHeld(OutputSource, connected ? NO_PARAMS : undefined, ["allowed", "standalone"]);
+	const source = useHeld(OutputSource, NO_PARAMS, ["allowed", "standalone"]);
 	const output =
 		connected && source.kind === "ready" && source.held.data.allowed && !source.held.data.standalone && offer
 			? resolveOutput(offer)
 			: undefined;
-	const bound = useRef(false);
+	const bound = useRef<typeof output>(undefined);
 	useLayoutEffect(() => {
-		if (output) bound.current = true;
+		if (output) bound.current = output;
 	}, [output]);
 	if (output) return output;
+	const active = bound.current;
+	if (
+		retain &&
+		(!connected || active?.continuity?.state === "held") &&
+		offer &&
+		active?.continuity &&
+		active.continuity.state !== "closed" &&
+		source.kind === "ready" &&
+		source.held.data.allowed &&
+		!source.held.data.standalone &&
+		resolveOutput(offer) === active
+	)
+		return active;
 	if (bound.current || !connected || source.kind !== "ready" || !source.held.data.standalone || offer) return null;
 	return undefined;
 }

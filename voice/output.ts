@@ -4,6 +4,8 @@ import { createDuplex } from "./local-duplex.ts";
 import { standalone } from "./system.ts";
 
 export type OutputParticipant = {
+	readonly continuity?: { readonly state: "live" | "held" | "closed"; subscribe(listener: () => void): () => void };
+	monitor?(signal: AbortSignal, proof: import("./room-proof.ts").Monitor): void;
 	devices?: ProviderDevices;
 	openDuplex(signal: AbortSignal): DuplexDriver;
 	preview(owner: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;

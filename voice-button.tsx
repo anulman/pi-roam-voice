@@ -455,10 +455,16 @@ function useVoiceEngine({
 		[session, conversation],
 	);
 	useLayoutEffect(() => engine.diagnostics.attach({ session, conversation }), [engine, session, conversation]);
-	const output = useOutput();
+	const output = useOutput(engine.running);
 	const key = `${session}#${conversation}`;
 	const authorized = feed?.can.send !== undefined && mode !== undefined;
 	const usable = authorized ? output : null;
+	useLayoutEffect(() => {
+		engine.forget = () => remembered.delete(key);
+		return () => {
+			engine.forget = undefined;
+		};
+	}, [engine, key]);
 	useLayoutEffect(() => {
 		if (usable === null && engine.managed) remembered.delete(key);
 		engine.setOutputParticipant(usable);
