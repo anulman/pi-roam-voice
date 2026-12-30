@@ -185,12 +185,12 @@ export function forgetAll(): void {
 	refused.clear();
 }
 
-function startVoice(key: string, engine: VoiceEngine, trusted: boolean) {
+function startVoice(key: string, engine: VoiceEngine, trusted: boolean, muted = false) {
 	if (!engine.outputReady || !trusted || document.visibilityState !== "visible") return;
 	remembered.add(key);
 	refused.delete(key);
 	stopOthers(key, engine);
-	void engine.start({ duplex: true, trusted });
+	void engine.start({ duplex: true, trusted, muted });
 }
 
 /** The setup's sheet. */
@@ -573,10 +573,11 @@ function useVoiceEngine({
 				phase: () => engine.devicePhase,
 				canStart: idle,
 				canSelect: idle,
-				start(event) {
+				muted: () => engine.muted,
+				start(event, muted) {
 					if (!accept(event)) return false;
-					startVoice(key, engine, true);
-					return true;
+					startVoice(key, engine, true, muted);
+					return engine.running;
 				},
 				select(id, event) {
 					if (!accept(event)) return false;

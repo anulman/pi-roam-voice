@@ -29,7 +29,7 @@ export type DuplexDriver = {
 	readonly echoCancellation: boolean;
 	probe(inputId?: string): Promise<void>;
 	prepare(trusted: boolean): void;
-	start(client: DuplexClient, inputId?: string): Promise<void>;
+	start(client: DuplexClient, inputId?: string, muted?: boolean): Promise<void>;
 	dispatch(command: DuplexCommand): void;
 	policyGuard(): () => void;
 };

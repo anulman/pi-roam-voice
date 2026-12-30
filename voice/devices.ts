@@ -5,7 +5,8 @@ type VoiceDevices = {
 	phase(): DevicePhase;
 	canStart(): boolean;
 	canSelect(): boolean;
-	start(event: Event): boolean;
+	muted?(): boolean;
+	start(event: Event, muted?: boolean): boolean;
 	select(deviceId: string, event: Event): boolean;
 };
 export type ProviderDevices = {

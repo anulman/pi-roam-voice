@@ -616,7 +616,7 @@ export class VoiceEngine {
 	}
 
 	/** Starts listening; call from a user gesture (microphone permission, audio playback). */
-	async start({ duplex = false, trusted = false, inputId = this.selectedInput } = {}): Promise<void> {
+	async start({ duplex = false, trusted = false, muted = false, inputId = this.selectedInput } = {}): Promise<void> {
 		if (!this.outputReady || this.#devicePhase !== "stopped") return;
 		const capture = new AbortController();
 		this.#capture = capture;
@@ -641,6 +641,7 @@ export class VoiceEngine {
 			this.#driver = driver;
 			if (this.#output) {
 				this.#output.inputId = inputId;
+				this.#output.startMuted = muted;
 				if (duplex && !document.hidden) {
 					this.#output.active?.prepare(trusted);
 					this.deviceObserver?.refresh();
@@ -1064,6 +1065,7 @@ export class VoiceEngine {
 				this.diagnostics.emit("voice.welcome.unverified");
 				this.#output?.active?.dispatch({ type: "deny" });
 			}
+			const first = !this.#ownerRoom;
 			this.#ownerRoom = event.room;
 			this.#phaseChanged("active");
 			this.#awaitingOwner = false;
@@ -1072,6 +1074,7 @@ export class VoiceEngine {
 			this.#me = event.you.id;
 			this.#members = members;
 			if (this.#rejoin) return;
+			if (first && this.#output?.startMuted && this.muted) this.#driver?.dispatch({ type: "mute", muted: true });
 			this.#sendPause();
 			if (this.#producer()) this.#sendConfig();
 			// Joined mid-utterance: its remaining audio follows.
