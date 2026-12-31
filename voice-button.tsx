@@ -53,6 +53,7 @@ import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
 
 type Room = {
+	readonly bindingId: number;
 	readonly key: string;
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
@@ -62,6 +63,7 @@ type Room = {
 	send?: boolean;
 };
 
+let nextBindingId = 0;
 const rooms = new Map<string, Room>();
 function activeRoom() {
 	for (const room of rooms.values()) if (room.engine?.running) return room;
@@ -91,7 +93,7 @@ export function VoiceStatus({ where }: ComposerButtonProps) {
 	useLayoutEffect(() => {
 		if (session === undefined || conversation === undefined) return;
 		const key = `${session}#${conversation}`;
-		const room = rooms.get(key) ?? { key, session, conversation, views: 0 };
+		const room = rooms.get(key) ?? { bindingId: nextBindingId++, key, session, conversation, views: 0 };
 		rooms.set(key, room);
 		room.views++;
 		live.changed();
@@ -696,7 +698,7 @@ export function VoiceLifetime() {
 	return (
 		<>
 			{[...rooms.values()].map((room) => (
-				<VoiceBinding key={room.key} room={room} />
+				<VoiceBinding key={room.bindingId} room={room} />
 			))}
 			{active &&
 				live.shownControls === 0 &&
