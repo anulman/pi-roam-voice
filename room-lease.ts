@@ -13,43 +13,61 @@ import {
 	type SourcesListing,
 	type SwitchProjection,
 } from "@earendil-works/pi-roam/v1/server";
+import { audioSource } from "./output-source.ts";
 import { voicePlugin } from "./plugin.ts";
-import { outputRepository, outputRevision } from "./voice/output-source.ts";
+import { isAudio } from "./voice/output-source.ts";
 
-const route = [
-	[outputRepository, "audio", "anulman.audio"],
-	["git-pi-roam-voice-qh6hfixjg3hei", "voice", "badlogic.voice"],
-	["git-pi-roam-music-ore2i5pzsdzxv", "music", "anulman.music"],
-] as const;
+const gitMusic = "git-pi-roam-music-ore2i5pzsdzxv",
+	npmMusic = "npm-pi-roam-music-k4x25bzmidzeh",
+	voice = "git-pi-roam-voice-qh6hfixjg3hei";
 export function deployment(list: SourcesListing, switches: SwitchProjection, owed: OwedState) {
 	if (list.kind !== "ready") return "";
+	const audio = audioSource(list);
+	if (!audio) return "";
 	const identity = [];
-	for (const [repository, name, plugin] of route) {
-		const sources = list.sources.filter((row) => row.repository === repository);
-		const source = sources[0];
-		const git = source?.running;
+	for (const [name, plugin, ids] of [
+		["audio", "anulman.audio", [audio.repository]],
+		["music", "anulman.music", [gitMusic, npmMusic]],
+		["voice", "badlogic.voice", [voice]],
+	] as const) {
+		const sources = list.sources.filter((row) => ids.some((id) => id === row.repository));
+		const source = sources[0],
+			artifact = source?.running;
 		const rows = switches.filter((row) => row.plugin === plugin);
 		if (
 			sources.length !== 1 ||
-			!source.admitted ||
-			!source.pinned ||
+			!source?.admitted ||
 			source.shadows.length ||
-			source.pending ||
+			source.pending !== null ||
+			source.wanted !== null ||
 			source.case !== "current" ||
 			source.state.kind !== "ready" ||
-			git?.kind !== "git" ||
-			git.ref.kind !== "commit" ||
-			git.url !== `https://github.com/anulman/pi-roam-${name}` ||
-			source.source !== `git:${git.url.slice(8)}` ||
-			!/^[a-f0-9]{40}$/.test(git.commit) ||
-			(name === "audio" && git.commit !== outputRevision) ||
+			!artifact ||
 			rows.length !== 1 ||
+			!rows[0] ||
 			switchedOff(rows[0].switch) ||
 			owed.plugins[plugin] ||
-			owed.repositories.some((row) => row.repository === repository)
+			owed.repositories.some((row) =>
+				name === "audio" ? isAudio(row.repository) : ids.some((id) => row.repository === id),
+			)
 		)
 			return "";
-		identity.push([git.commit, source.revision, source.generation, source.layer]);
+		if (source.repository === npmMusic) {
+			if (artifact.kind !== "npm" || artifact.name !== "pi-roam-music" || source.source !== "npm:pi-roam-music")
+				return "";
+			const patch = /^0\.18\.(0|[1-9]\d*)$/.exec(artifact.version);
+			if (!patch || !Number.isSafeInteger(Number(patch[1]))) return "";
+		} else if (
+			name !== "audio" &&
+			(!source.pinned ||
+				artifact.kind !== "git" ||
+				artifact.ref.kind !== "commit" ||
+				artifact.url !== `https://github.com/anulman/pi-roam-${name}` ||
+				source.source !== `git:${artifact.url.slice(8)}` ||
+				!/^[a-f0-9]{40}$/.test(artifact.commit))
+		)
+			return "";
+		identity.push([source.repository, artifact, source.revision, source.generation, source.layer]);
 	}
 	return JSON.stringify(identity);
 }

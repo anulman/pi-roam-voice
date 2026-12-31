@@ -1,9 +1,27 @@
 # Voice mode
 
-Talk to a session's agent by voice, as in p2: a microphone beside Send in every session's composer streams your
-speech to a speech service, each finished utterance is sent as your message, and the agent's answers are read aloud
+Talk to a session's agent by voice, using the microphone beside Send. Voice streams your
+speech to a speech service. Each finished utterance is sent as your message. The agent's answers are read aloud
 sentence by sentence as they stream. Talking over an answer stops it; saying "stop" also stops the agent's run. While
 voice mode is on, the conversation's prompt asks for short spoken answers.
+
+## Constellation
+
+- [Music](https://github.com/anulman/pi-roam-music#getting-started) — start here for setup, your library and the queue.
+- [Audio](https://github.com/anulman/pi-roam-audio) — runs the browser player. Its adapter contract is the architecture reference.
+- [Voice](https://github.com/anulman/pi-roam-voice) — sends speech as chat messages and reads replies aloud.
+- [Devices](https://github.com/anulman/pi-roam-devices) — counts connected browser profiles and helps match a request to its page.
+- [PlugDebug](https://github.com/anulman/pi-roam-plug-debug) — collects short event timelines on request for compatible plugins.
+
+In Pi Roam’s Docs tools, read the installed READMEs by name: `anulman.music`, `anulman.audio`, `badlogic.voice`, `anulman.devices`, `anulman.debug`. The links above point to current guides, not install pins.
+
+## Before you start
+
+> **Background audio in this build:** When Voice is playing silence for a paused song, a [lock-screen Pause](#optional-shared-playback) can resume music, even without a button press. Pause in Music or chat never does this. The earlier public Git recipe predates this change.
+>
+> **Microphone privacy:** If already headset-muted when music gives way to silence or when silence starts with unknown page visibility, tap **Unmute** in Voice. Elsewhere, a system reset can still look like a headset press and transmit without one. **Restore** can start Voice unmuted. Stop Voice before sensitive conversations. Synthetic tests only; do not use this experiment with a real microphone.
+
+This fork uses the same plugin name as upstream. Install only one. Voice works alone; for shared playback follow [Music’s install order](https://github.com/anulman/pi-roam-music#getting-started). Review [speech setup](#the-speech-server) first: the default download needs Global admin approval and listening can begin when it finishes.
 
 ## For people
 
@@ -34,20 +52,19 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 
 ## Install
 
-Needs Pi Roam 1.12 or newer. On the Plugins page: **Add plugin**, with this repository's address:
+Targets Pi Roam 1.12.0. Installation gives the plugin access to the whole Pi. Stop calls first. For the earlier public Git set, choose **Plugins → Add plugin** and enter:
 
 ```text
-https://github.com/anulman/pi-roam-voice
+https://github.com/anulman/pi-roam-voice@d737dafb589db63af253861d014d691ce14cc78a
 ```
 
 Or from a terminal on the Pi's machine:
 
 ```sh
-pi-roam plugin install https://github.com/anulman/pi-roam-voice
+pi-roam plugin install https://github.com/anulman/pi-roam-voice@d737dafb589db63af253861d014d691ce14cc78a
 ```
 
-That's all. Tap the microphone in a session, accept the voices' licence, and the Pi downloads what it needs and starts
-listening.
+This earlier pin works alone or with its own matched Git set, not the package combination below. Apply changes and reload. Use a secure browser page and review microphone permissions before starting.
 
 The speech server's executable for the Pi's system (6 MB) is part of that download: a file CI built from `speech/` and
 tried on a machine of its kind. It comes from upstream `badlogic/pi-roam-voice` at a commit written in the source (`executables.ts`), and
@@ -57,16 +74,15 @@ The plugin has no runtime dependencies: Pi Roam, React and Elanor are the runnin
 
 ### Optional shared playback
 
-Voice works on its own when Audio is absent or switched off. To share playback, install [Audio](https://github.com/anulman/pi-roam-audio)
-first. In **Plugins → Add plugin**, enter:
+Voice works alone. For the [earlier public Git recipe](https://github.com/anulman/pi-roam-music#install), use its complete set of pins.
+
+**Compatibility in this build:** Audio can come from `npm:pi-roam-audio@^0.10.0` (stable 0.10.x) or the matching Git source below. This is a compatibility reference, not a publication announcement. Check release availability and the matched Voice commit before installing. Voice itself is Git-only: use the reviewed downstream HTTPS URL and full commit from the same release, not stock Voice or the earlier pin above.
 
 ```text
-https://github.com/anulman/pi-roam-audio@66b5d9dcab5ddfe99d73d0a801fc246682e1b621
+https://github.com/anulman/pi-roam-audio@167c3a84130a127f7d0ef6955adaeb3e7fe18ede
 ```
 
-Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
-full commit SHA. Check the client's supported Voice revision and use the same Audio commit for both.
-Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
+Install Audio first, then this fork, then optional Music from the matched release. Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
 
 Compatible plugins connect automatically. Connecting does not open the microphone or start playback.
 With matching pins, Audio owns microphone access, the duplex session, headset actions, the shared
@@ -107,7 +123,7 @@ Who accepted and when is kept in the plugin's `setups` table.
 - It listens on 127.0.0.1 only, on a free port, with a token made at each start. It starts and ends with the Pi, and is
   started again should it die.
 - It holds the models in memory (1.0 to 1.3 GB) only while voice mode is in use, and 10 minutes after.
-- What you say never leaves the machine the Pi runs on.
+- With local speech processing, audio travels from your browser to your Pi. Transcripts go to the conversation and can reach the model provider and remain in history. A remote speech service also receives audio and text for synthesis.
 - Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer another machine only.
 
 ### On another machine
@@ -115,7 +131,7 @@ Who accepted and when is kept in the plugin's `setups` table.
 For a Pi on a small machine: start the same `pi-speech` on a stronger one, as [speech/README.md](speech/README.md#on-another-machine)
 says, choose **On another machine**, and give:
 
-1. **Its address:** `https://voice.example.com`, or `http://` within a network you trust.
+1. **Its address:** `https://voice.example.com`. Prefer HTTPS. Plain HTTP exposes speech and the token to network observers.
 2. **Its token:** the `VOICE_TOKEN` it was started with, in New token. It is kept in Pi's Secrets; no page and no worker
    ever gets it back, and the field clears once it is stored.
 
@@ -236,7 +252,7 @@ The page's tests (`test/voice-button.test.tsx`) were written for a test helper t
 
 ## Optional diagnostics
 
-For chat-controlled diagnostics, install [Pi Roam PlugDebug](https://github.com/anulman/pi-roam-plugdebug) using this exact source:
+For optional chat diagnostics this adapter checks the **legacy** [PlugDebug](https://github.com/anulman/pi-roam-plug-debug) URL and commit below. Neither the renamed repository nor npm matches. Do not install both. Check the installed revision and source before relying on the integration:
 
 `https://github.com/anulman/pi-roam-plugdebug@49a9924f6a4e414c17d8ce65f199993329347e64`
 
