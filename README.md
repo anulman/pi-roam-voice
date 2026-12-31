@@ -1,9 +1,7 @@
 # Voice mode
 
-Talk to a session's agent by voice, using the microphone beside Send. Voice streams your
-speech to a speech service. Each finished utterance is sent as your message. The agent's answers are read aloud
-sentence by sentence as they stream. Talking over an answer stops it; saying "stop" also stops the agent's run. While
-voice mode is on, the conversation's prompt asks for short spoken answers.
+Talk to a session's agent by voice, or dictate to it. Two buttons beside Send in every session's composer: the **waveform** is voice mode (your speech is sent as messages, and the answers are read aloud sentence by
+sentence), the **microphone with lines of text** is dictation (your speech is sent, nothing is read aloud). Speech runs on the configured machine.
 
 ## Constellation
 
@@ -17,6 +15,10 @@ In Pi Roam’s Docs tools, read the installed READMEs by name: `anulman.music`, 
 
 ## Before you start
 
+**Upgrade notice:** This Git-only fork distributes plugin source, not server executables or the upstream Rust build. A previously enabled **Run it here** service can automatically fetch and run the new official [upstream executable](https://github.com/badlogic/pi-roam-voice/tree/bc88bd6305ac85f8832a03f42a58d0303408f847) on restart, even with no active call. Plan for downtime, a roughly 10 MB executable and a 21 MB end-of-speech model. The old cached executable may be removed. Keep a verified rollback copy. See [server source](https://github.com/badlogic/pi-roam-voice/tree/47cffc44662b13a27e6de44935b770449efc2486/speech) and [third-party terms](THIRD-PARTY-NOTICES.md). The executable includes Pipi and Supertonic-derived preset voices even without downloading Qwen. Qwen weights require a separate choice. Use only authorized voices and disclose synthetic speech where published. An older API 1 server need not support Add a voice or model management. Do not change a remote address without verifying trust and rotating its token; use HTTPS. Opening Global speech settings can adopt an administrator’s prior voice for everyone.
+
+For managed recording use Audio 0.10.1 or its matched Git build. Shared playback with this Voice requires Audio 0.10.1 and Music 0.18.1 or their matched Git builds. Update both npm adapters before switching Voice. Audio 0.10.0 still allows Voice alone with file import but not managed recording. Stop calls and reload pages after updates.
+
 > **Background audio in this build:** When Voice is playing silence for a paused song, a [lock-screen Pause](#optional-shared-playback) can resume music, even without a button press. Pause in Music or chat never does this. The earlier public Git recipe predates this change.
 >
 > **Microphone privacy:** If already headset-muted when music gives way to silence or when silence starts with unknown page visibility, tap **Unmute** in Voice. Elsewhere, a system reset can still look like a headset press and transmit without one. **Restore** can start Voice unmuted. Stop Voice before sensitive conversations. Synthetic tests only; do not use this experiment with a real microphone.
@@ -25,20 +27,26 @@ This fork uses the same plugin name as upstream. Install only one. Voice works a
 
 ## For people
 
-- **Turn it on:** tap the microphone beside Send in a session. The first time, the browser asks for the microphone.
-  The microphone becomes an orb: listening (breathing), hearing you (green), the agent working (spinning amber),
-  preparing speech (faint violet), speaking (violet). It pulses with the sound. Errors appear under the composer.
+- **Voice mode:** tap the waveform. The first time, the browser asks for the microphone. Talking over an answer stops it; "stop"
+  (or "be quiet", "never mind") stops the agent, too. While it is on, the agent is asked for short spoken answers.
+- **Dictation:** tap the microphone with the lines of text. What you say is sent the same way, and the agent answers in writing.
+  A message stops what the agent is doing; "stop" does, too.
+- **While either is on** there is an orb and a plain microphone. The orb shows what goes on: listening (breathing), hearing you
+  (green), the agent working (spinning amber), preparing speech (faint violet), speaking (violet). Tap it to end the mode;
+  while an answer is read, the first tap only stops the reading. The microphone mutes (crossed out, red) and unmutes.
+- **Start in a session with Send access.** This fork does not guess which session owns a start-page recording. Turning off the mode discards unfinished words still waiting on this page. Muting does not retract speech already sent.
+- **When is it sent?** After a pause, or, with **Smart** (Global's Settings → Speech service → End of speech), when you sound
+  finished. What you break off in the middle ("No, I think um") waits for up to 10 seconds of silence and goes with what you
+  say next. You can speak for as long as you like. With Smart a long talk is still sent in several messages, at the ends of its
+  sentences; Fixed pause keeps it together better.
+- **Your settings → Voice:** the language it speaks, the speed (Supertonic) and the pause before what you said is sent (with
+  Smart: the longest one): yours, in every conversation and on every browser. The model and the voice are
+  [the whole Pi's](#the-model-and-the-voice).
 - **Choose a microphone:** With compatible Pi Roam Audio, ask for audio devices while Voice is off. Pick an
-  available input, then tap Start Voice in chat or the microphone beside Send. When you reload with Voice active,
+  available input, then tap Start Voice in chat or the waveform beside Send. When you reload with Voice active,
   **Restore** requests that input again in the same tab and chat. A missing or unverifiable input fails instead of opening
   a different microphone. Choose another input or **Use system default microphone** to reset it. Device changes
   never unmute Voice. Audio can show the input reported by the browser, not a verified hardware route.
-- **Talk.** Each pause sends what you said as your message. Talk over an answer to stop it; say "stop" (or "be
-  quiet", "never mind") to stop the agent too.
-- **Tap the orb** while an answer is read to stop the reading; tap it again to turn voice mode off. The small
-  microphone beside it mutes you while keeping voice mode on. Speech already sent to the room can still finish as a message after you mute.
-- **Your voice:** Your settings → Voice: the voice (a tap plays it), the language it speaks, the speed, and the pause before what you said is sent. These are your preferences:
-  the same in every conversation and on every browser.
 - **After a page reload:** The Restore card says when Voice will start unmuted. Tap **Restore** to start a new session, even if you were previously muted, or **Dismiss** to leave Voice off. A network reconnect in the same page does not unmute you.
 - **Headset mute:** Where supported, a headset can mute and unmute Voice. If you mute on screen, use the on-screen button to unmute. With matching Audio, also tap **Unmute** in Voice if you were headset-muted when music gave way to background silence or when the silent loop started with unknown page visibility. That mute stays protected after you return. A system reset can look like a headset press. Outside this case, including ordinary hidden idle startup and a later separate headset mute, it can still activate the microphone unintentionally.
 - **On a phone:** the tap that turns voice mode on also unlocks the audio (iOS Safari plays audio only after a tap).
@@ -52,34 +60,18 @@ This fork uses the same plugin name as upstream. Install only one. Voice works a
 
 ## Install
 
-Targets Pi Roam 1.12.0. Installation gives the plugin access to the whole Pi. Stop calls first. For the earlier public Git set, choose **Plugins → Add plugin** and enter:
+This Git-only downstream integrates [badlogic Voice 0.4.0](https://github.com/badlogic/pi-roam-voice/tree/c370a38088548d4326215c0546b658da2ec895d7), by Mario Zechner (MIT). Tested on Pi Roam 1.12.0 and Node 26.15.1. Plugins run as trusted code. Stop calls before changing plugins, enable each in order, apply changes and reload all pages. Use the exact Voice commit from the matched release, not a branch, tag or upstream version. Installation alone does not open the microphone.
 
-```text
-https://github.com/anulman/pi-roam-voice@d737dafb589db63af253861d014d691ce14cc78a
-```
-
-Or from a terminal on the Pi's machine:
-
-```sh
-pi-roam plugin install https://github.com/anulman/pi-roam-voice@d737dafb589db63af253861d014d691ce14cc78a
-```
-
-This earlier pin works alone or with its own matched Git set, not the package combination below. Apply changes and reload. Use a secure browser page and review microphone permissions before starting.
-
-The speech server's executable for the Pi's system (6 MB) is part of that download: a file CI built from `speech/` and
-tried on a machine of its kind. It comes from upstream `badlogic/pi-roam-voice` at a commit written in the source (`executables.ts`), and
-it runs only when its length and sha256 are the ones written there.
-
-The plugin has no runtime dependencies: Pi Roam, React and Elanor are the running Pi's.
+The speech server binary comes from the upstream GitHub release branch at `bc88bd6305ac85f8832a03f42a58d0303408f847`. `executables.ts` pins the length and SHA-256 of each system’s binary.
 
 ### Optional shared playback
 
 Voice works alone. For the [earlier public Git recipe](https://github.com/anulman/pi-roam-music#install), use its complete set of pins.
 
-**Compatibility in this build:** Audio can come from `npm:pi-roam-audio@^0.10.0` (stable 0.10.x) or the matching Git source below. This is a compatibility reference, not a publication announcement. Check release availability and the matched Voice commit before installing. Voice itself is Git-only: use the reviewed downstream HTTPS URL and full commit from the same release, not stock Voice or the earlier pin above.
+**Compatibility in this build:** Audio can come from `npm:pi-roam-audio@^0.10.1` (stable 0.10.x) or the matching Git source below. This is a compatibility reference, not a publication announcement. Check release availability and the matched Voice commit before installing. Voice itself is Git-only: use the reviewed downstream HTTPS URL and full commit from the same release, not stock Voice.
 
 ```text
-https://github.com/anulman/pi-roam-audio@deca06d73c538bb9718dcd39d530d0f59107c11f
+https://github.com/anulman/pi-roam-audio@f4e9bac7f928b3923b041078f13ee6dd0be7b796
 ```
 
 Install Audio first, then this fork, then optional Music from the matched release. Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
@@ -96,42 +88,87 @@ provider stops Voice rather than reopening the microphone through another route.
 ## The speech server
 
 Voice mode works with one speech server, `pi-speech`: speech to text with Silero VAD and Parakeet TDT 0.6B v3, text to
-speech with Supertonic 3, on the CPU. The plugin runs its own (one executable per system). It runs on the Pi's
+speech with Supertonic 3 or Qwen3-TTS 1.7B, on the CPU. The plugin runs its own (one executable per system), on the Pi's
 machine or on another one. The **Speech service** (`badlogic.voice.speech`) says where: Global's Settings (Settings →
 What is here, under Configuration).
 
 ### On this machine
 
-The default. **On a fresh install nothing runs and nothing is downloaded** until an Admin of Global accepts the voices'
-licence (use restrictions included), once for the Pi:
+The default. **On a fresh install nothing runs and nothing is downloaded** until an Admin of Global taps **Download**: at the
+first tap on the microphone in any session, or in Global's Settings → Speech service. Both show the same list:
 
-- **At the microphone:** the first tap in any session says what is downloaded (1.1 GB, once), where it stays and what the
-  licence asks. **Accept and download** starts it. It goes on with the sheet closed and shows under the composer and as a
-  ring around the microphone; once done, voice mode starts listening there by itself. The browser asks for the microphone
-  at the tap already. A tap while it downloads, by anyone, waits for it in their session too.
-- **In the Settings:** **Accept and download 1.1 GB**, the same download.
+| | | |
+| --- | --- | --- |
+| Speech recognition | Parakeet, and what hears that you have finished; always needed | 0.8 GB |
+| Supertonic | answers fastest | 0.4 GB |
+| Qwen | warmer, from a recording | 2.0 GB |
 
-Who isn't an Admin of Global reads who can do it. A failure is said, tried again by itself, and at once with **Try
-again**. An agent can choose this machine (`badlogic__voice__speech__configure`, `own: true`), but not accept the licence.
-Who accepted and when is kept in the plugin's `setups` table.
-
-- **Remove downloaded models** in the Settings, for who may manage it (people, not agents): stops the server for everyone,
-  deletes `badlogic.voice/models` and forgets the acceptance, so the next tap on a microphone asks again. Not while it
-  downloads.
+- Supertonic is preselected; Qwen is optional. Everything ticked comes in one go, with its progress in the rows. Closing the list doesn't stop it. Voice mode starts
+  listening by itself where the microphone was tapped, as soon as it can hear and speak.
+- With the download the licences are accepted, Supertonic's use restrictions included, once for the Pi. Who and when is
+  kept in the plugin's `setups` table, what was ticked in `wants`. An agent can choose this machine
+  (`badlogic__voice__speech__configure`, `own: true`), but not download. Where speech recognition of an earlier version is
+  there, the 21 MB that hear the end of speech come by themselves.
+- Who isn't an Admin of Global reads that an admin does it.
+- Later the Speech service's page downloads or removes a model in its row (people who may manage it, not agents). Removing
+  the last one deletes everything, and the next tap on a microphone shows the list again.
 - Its models go into the Pi's cache folder (`badlogic.voice/models`), each file checked; a download that broke goes on
   where it stopped. The Settings show how far it is, then the server's version and voices.
 - It listens on 127.0.0.1 only, on a free port, with a token made at each start. It starts and ends with the Pi, and is
   started again should it die.
-- It holds the models in memory (1.0 to 1.3 GB) only while voice mode is in use, and 10 minutes after.
-- With local speech processing, audio travels from your browser to your Pi. Transcripts go to the conversation and can reach the model provider and remain in history. A remote speech service also receives audio and text for synthesis.
+- It holds the models in memory (0.9 GB, with Qwen 2.1 GB) only while voice mode is in use, and 10 minutes after.
+- What you say never leaves the machine the Pi runs on.
 - Systems: Linux (any), macOS and Windows, x64 and arm64. Elsewhere the Settings offer another machine only.
+
+### The model and the voice
+
+They are the whole Pi's: who manages the Speech service in Global chooses them on its page, for everyone (`speakers` table; each
+model keeps its voice). A voice somebody chose for themselves before 0.3 counts no more, but an admin's becomes the Pi's.
+
+**A place may have a Speech service of its own**: in its Settings → Speech service, tap **Override here**, and choose there what
+speaks in the place and below it. The nearest one counts; until somebody chooses, it speaks as Global does. All share the one
+server, its downloads and the end of speech, which stay in Global.
+
+| | Supertonic | Qwen |
+| --- | --- | --- |
+| voices | 10 | Pipi in English and German, Female 1 to 5 and Male 1 to 5 in nine languages, and those you add |
+| languages | 31 | 10 |
+| memory of the server while used | 0.9 GB | 2.1 GB |
+| first sound, i9-13900, 4 fast cores | 0.04 to 0.15 s | 0.33 to 0.5 s |
+| computing for a second of speech there | 0.01 s | 0.4 to 0.5 s |
+| where | everywhere | processors with AVX2, Apple chips |
+
+- Only the one that speaks is in memory; both (2.3 GB) while rooms use both.
+- Two who listen to Qwen at once take turns, by a sentence or two short ones; who hears nothing yet comes first. 4 fast
+  cores just keep up with two. When both answers begin in the same moment, the second starts after about 2 s, and pauses
+  of 0.3 s (long sentences) to 1.7 s (short ones) in all fall into the first sentences. Supertonic never waits for Qwen.
+- **Add a voice** for Qwen: **Record** with no call active, reading a short text aloud, or **Choose a file** the browser can play (WAV, MP3,
+  M4A), 5 to 30 s; about 10 s is best. What is said is filled in, to correct. Kept are the words and what the model needs of
+  the sound, never the recording, in the Pi's data folder (`badlogic.voice/voices`), readable by the Pi's user only; they
+  stay when Qwen is removed. Use your own voice, or one whose owner agreed. With managed Audio, choose an input or use the system default. Older Audio builds without recording support still allow file import. Only standalone Voice uses browser capture directly.
+  Starting a recording streams audio to the configured speech service for live captions **before saving**. It is not a chat message or a shared call. If the connection takes more than a second to start, the first words may be missing from live captions to stay within the speech server’s burst limit. The stopped recording still includes them. Hiding the page or losing the input cancels capture; cancellation cannot recall audio already sent. Stop releases the microphone immediately. A valid stopped take (even if captions were still starting) or selected file is converted locally to a WAV and sent for aligned transcription. Save sends that WAV again with the edited words and selects the new voice for the Pi. Treat the saved speaker features and audio codes as sensitive. Delete custom voices separately.
+- One voice speaks everything, with the accent of its recording. It is told the language it was recorded in, or the one a
+  person set where that is neither English nor German; an answer that is surely English or German is spoken as that, from
+  its first long sentence on. Qwen speaks as fast as the recording.
+- After its download Qwen is tried out for some seconds. A machine that needs more than 0.8 s for a second of speech says so,
+  and an admin can measure again (it may only have been busy) or use it anyway.
+- Speech that comes too slowly pauses between sentences or words, not within them (`voice/reserve.ts`).
+
+### The end of speech
+
+In Global's Settings → Speech service, for everyone:
+
+- **Fixed pause** (the default): what you said is sent after your pause, 0.8 s unless you set another.
+- **Smart**: a small model (DuplexTurn Nano) listens to each pause and says whether you sound finished. Sure: it is sent at once.
+  Unsure: after about a second. Clearly in the middle: up to your longest pause, 2 s. While it isn't there yet, or while the
+  agent speaks, the fixed pause decides.
 
 ### On another machine
 
-For a Pi on a small machine: start the same `pi-speech` on a stronger one, as [speech/README.md](speech/README.md#on-another-machine)
+For a Pi on a small machine: start the same `pi-speech` on a stronger one, as [speech/README.md](https://github.com/badlogic/pi-roam-voice/blob/c370a38088548d4326215c0546b658da2ec895d7/speech/README.md#on-another-machine)
 says, choose **On another machine**, and give:
 
-1. **Its address:** `https://voice.example.com`. Prefer HTTPS. Plain HTTP exposes speech and the token to network observers.
+1. **Its address:** `https://voice.example.com`, or `http://` within a network you trust.
 2. **Its token:** the `VOICE_TOKEN` it was started with, in New token. It is kept in Pi's Secrets; no page and no worker
    ever gets it back, and the field clears once it is stored.
 
@@ -160,10 +197,6 @@ sed -n 's/^VOICE_TOKEN=//p' .env | curl -fsS --data-binary @- "https://<your pi>
   below it (Override here), or takes them out (Disable here). A closed place (Inherit things off) has none until somebody
   lets the set in or makes one there. Voice mode doesn't depend on it.
 
-## Turning it on
-
-Open a session, tap the microphone beside Send, and allow the microphone. Pick your voice in Your settings → Voice.
-
 ## Voice activity
 
 A web plugin can read `useRegistry(VoiceActivity)` (`useRegistry` from `@earendil-works/pi-roam/v1/web`,
@@ -171,21 +204,30 @@ A web plugin can read `useRegistry(VoiceActivity)` (`useRegistry` from `@earendi
 unmuted and `agentSpeaking` follows the open playback stream, including buffering, until it drains or is stopped.
 Both can be true. Treat `undefined` (plugin unavailable) as idle.
 
+## For other plugins
+
+A plugin's server code speaks and listens through the Speech service of a place by the registry `badlogic.voice.door`,
+version 1 (`contract.server.ts`): `at` finds the service that counts at a place, `look` says whether it can be used, `give`
+makes a place one of its own, `room` opens a voice room that speaks as the service says, also after somebody chose again. It
+hands out no address and no token. It checks no caller: whoever holds it admits their own. Look it up when you need it instead
+of depending on this plugin; where this plugin isn't there, there is no door.
+
 ## Design
 
 - **Its own speech server is a process of the Pi's server** (`own-process.ts`), never of a session's worker, held from the
   server's start. It runs a copy of its file from the cache folder, so an update of the plugin can replace the file while
   it runs (Windows refuses that), and gets only what a system needs of the Pi's environment. Its standard input ties it
   to the Pi: it ends when that closes, however the Pi ended.
-- **The speech service is a thing in Global**, seeded (one in Pi), token in Secrets (as the game lab's speech service).
+- **The speech service is a thing in Global**, seeded, token in Secrets. One made in another place only chooses what
+  speaks there: its other settings refuse.
   Admins of Global (the owner) manage it; everyone may read its address and whether a token is set.
 - **Who may use voice in a session:** whoever may send to its agent (Send on the session's agent thing, as
   `SessionAccess` answers it). The room's address is refused to anyone else, and an open room closes the moment Send
   is taken back.
-- **One voice per person**, not per conversation: the voice and the pause are the person's preferences
-  (`badlogic.voice.voice`, `badlogic.voice.pause`). Each person has a voice room of their own per conversation on the
+- **One voice for a place**, the language, speed and pauses each person's preferences (`badlogic.voice.speaking`,
+  `badlogic.voice.pause`, `badlogic.voice.longest`). Each person has a voice room of their own per conversation on the
   speech service (`p2-roam-<hash of session, conversation and person>`), where they are its owner: the room says the
-  agent's answers in their voice, and their other tabs and devices join the same room, so a sentence is said once.
+  agent's answers in their language and at their speed, and their other tabs and devices join the same room, so a sentence is said once.
 - **Browsers never reach the speech service.** `WS /x/badlogic.voice/room/<session>/<conversation>` (a single-use
   address from `VoiceService.roomUrl`) is bridged on the server to the service's `/room`. The server signs in with the
   token and sets the identity headers from the request's person, never from the page. Only the room's commands pass
@@ -199,34 +241,35 @@ Both can be true. Treat `undefined` (plugin unavailable) as idle.
   words, transcripts waiting for the link, Markdown to speech), ported by way of the game lab's copy. Added here: the
   audio unlocked in the starting tap, the wake lock taken again when the page comes back, and microphone errors in
   words.
-- **Diagnostics:** the page's voice log goes to the server's log (`POST /x/badlogic.voice/log`, lines
-  `[badlogic.voice <person> <client>] …`), since a phone's console is out of reach.
+- **Diagnostics:** the page's voice log goes to the server's log (over the voice connection, else `POST /x/badlogic.voice/log`; lines
+  `[badlogic.voice <person> <client>] …`), independent of optional diagnostics. Standalone logs can include device labels and microphone settings, including identifiers. Protect server logs and avoid sharing raw logs.
 
 ## Files
 
 | File | What |
 | --- | --- |
 | `contract.ts` | the Speech service kind, the speech service tools, `VoiceService`, `VoiceMode`, the preferences, the routes |
-| `store.ts` | the speech service's address and token handle, and whether it runs on this machine |
+| `contract.server.ts`, `door.ts` | speech for other plugins' server code: `at`, `look`, `give`, `room` |
+| `store.ts` | the speech service's address and token handle, whether it runs on this machine, what is downloaded, what speaks, and what ends an utterance |
 | `server-check.ts` | whether a pi-speech, new enough, answers at an address |
 | `own-process.ts`, `own-speech.ts` | the plugin's own speech server: kept running, its download followed |
-| `speech/` | the source of the plugin's own speech server, in Rust |
-| `bin/` | that server for each system (`pi-speech-<system>-<arch>`), built from it: not in git, but on the `release` branch |
-| `executables.ts`, `scripts/pin-executables.mjs` | which of those files a plugin without `bin/` fetches; run the script after each release that changed `speech/` |
-| `scripts/package.mjs` | the package people install: the plugin, `bin/` and the notices |
-| `THIRD-PARTY-NOTICES.md`, `licenses/` | the models' and libraries' licences |
+| `executables.ts` | pinned downloads from the upstream release, not shipped by this Git fork |
 | `speech.ts` | the kind's server, the service's voices, the token drop, `VoiceService` |
 | `bridge.ts` | the voice room's socket, bridged to the service's `/room` |
 | `routes.ts` | a voice's sample, the voice log, the token drop's address |
+| `page-log.ts` | the page's voice log in the server's log |
 | `worker.ts` | `VoiceMode` on the session's worker, the `voice` prompt section and the agents' tools |
 | `web.tsx` | the page's registrations |
-| `voice-button.tsx` | the composer's microphone and orb, and the setup's state or an error under the composer |
-| `voice-setup.tsx` | the first tap's sheet: the licence, the download, a failure |
+| `voice-button.tsx` | the composer's two buttons, the orb and the mute, and the setup's state or an error under the composer |
+| `voice-setup.tsx` | what a tap on the microphone does before voice mode is set up |
+| `downloads.tsx`, `parts.ts` | the list of downloads |
+| `models.tsx` | the Speech service's page: the model, its voices, the end of speech |
+| `add-voice.tsx`, `capture.ts`, `recording.ts`, `read-aloud.ts` | adding a voice for Qwen |
 | `voice-settings.tsx` | the Voice section of the person's settings |
 | `licences.ts` | where the licences are read |
 | `trouble.tsx` | why a setup failed, in a sentence, the system's words folded |
 | `speech-settings.tsx`, `speech-failure.tsx`, `autosave-row.tsx` | the Speech service's Settings part, and why it can't be used |
-| `choice.ts`, `page-fetch.ts` | a voice against the server's offer; samples and the voice log from the page |
+| `choice.ts`, `speaking.ts`, `page-fetch.ts` | what a person hears; samples, recordings and the voice log from the page |
 | `voice/` | p2's voice pipeline, ported |
 
 ## Develop
@@ -236,10 +279,6 @@ npm install --ignore-scripts
 npm run format
 npm run check
 npm test
-speech/scripts/cross.sh   # the speech server for every system into bin/ (needs Rust and zig)
-npm run package -- /tmp/voice   # the plugin as it is installed
-# the round trip through the bridge against a real pi-speech (the token read from the file, never printed):
-BADLOGIC_VOICE_REAL_URL=http://127.0.0.1:8000 BADLOGIC_VOICE_REAL=<file with VOICE_TOKEN=...> node --import @earendil-works/pi-roam/v1/testing/register --test test/e2e.test.ts
 ```
 
 The page's tests (`test/voice-button.test.tsx`) were written for a test helper that Pi Roam 1.12 no longer has
@@ -249,7 +288,6 @@ The page's tests (`test/voice-button.test.tsx`) were written for a test helper t
 
 [MIT](LICENSE). The voices, the recognizer and the libraries of its own speech server keep their licences:
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
 ## Optional diagnostics
 
 For optional chat diagnostics this adapter checks the **legacy** [PlugDebug](https://github.com/anulman/pi-roam-plug-debug) URL and commit below. Neither the renamed repository nor npm matches. Do not install both. Check the installed revision and source before relying on the integration:

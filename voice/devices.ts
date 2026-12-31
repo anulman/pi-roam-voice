@@ -12,5 +12,7 @@ export type ProviderDevices = {
 	attachVoice(adapter: VoiceDevices, signal: AbortSignal): void;
 	changed(scope: Scope): void;
 	captured(scope: Scope, deviceId?: string): void;
+	addEventListener?: EventTarget["addEventListener"];
+	snapshot?(): { devices: readonly { handle: string; label: string; kind: string }[] };
 	refresh(): Promise<unknown>;
 };

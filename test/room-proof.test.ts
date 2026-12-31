@@ -403,13 +403,13 @@ it("applies only the current room settings after a fresh authenticated release",
 	const { room, latest, engine, proof } = await setup(t, async () => "/fresh", true);
 	room.event(`${prefix}ready`);
 	engine.setMuted(true);
-	engine.setPause(1);
+	engine.setEnds({ silence: 1, turn: false });
 	room.close();
 	const result = proof.verify();
 	await new Promise((resolve) => setImmediate(resolve));
 	const next = latest();
 	next.event(welcome);
-	engine.setPause(2);
+	engine.setEnds({ silence: 2, turn: false });
 	engine.voiceChanged();
 	next.event(`${prefix}ready`);
 	next.event(next.sent.at(-1));
@@ -419,9 +419,44 @@ it("applies only the current room settings after a fresh authenticated release",
 	assert.deepEqual(
 		next.sent.slice(2).map((s) => JSON.parse(s)),
 		[
-			{ type: "vad", silence: 2 },
+			{ type: "vad", silence: 2, turn: false },
 			{ type: "config", voice: "chosen", speed: 1 },
 		],
 	);
+	engine.stop();
+});
+
+it("dictation accepts a normal final but drops speech frames and never flushes held words after Stop", async (t) => {
+	const { engine, start, events } = await setup(t, undefined, true);
+	engine.stop();
+	engine.speaks = false;
+	const { room } = await start();
+	events.length = 0;
+	room.event({ type: "tts_start", id: "id", voice: "one", sampleRate: 22050 });
+	room.event(new Uint8Array([1, 2, 105, 100, 0, 64, 0, 0]).buffer);
+	assert.equal(events.includes("agent"), false);
+	assert.equal(events.includes("start"), false);
+	assert.ok(!room.sent.some((x) => x.includes("config")));
+	room.event({ type: "speech_start" });
+	room.event({ type: "final", text: "Please send this.", ms: 1 });
+	assert.equal(engine.heard, "Please send this.");
+	room.event({ type: "speech_start" });
+	room.event({ type: "final", text: "And here is", ms: 1, unfinished: true, silence: 0.5 });
+	assert.notEqual(engine.heard, "And here is");
+	engine.stop("button");
+	assert.notEqual(engine.heard, "And here is");
+	assert.equal(engine.waiting, 0);
+});
+
+it("capture failure drops the offline queue before a new start", async (t) => {
+	const { engine, room, client, start } = await setup(t, undefined, true);
+	room.event({ type: "speech_start" });
+	room.event({ type: "final", text: "An offline message.", ms: 1 });
+	assert.equal(engine.waiting, 1);
+	client.emit({ type: "error", error: new Error("input gone") });
+	assert.equal(engine.running, false);
+	assert.equal(engine.waiting, 0);
+	await start();
+	assert.equal(engine.waiting, 0);
 	engine.stop();
 });

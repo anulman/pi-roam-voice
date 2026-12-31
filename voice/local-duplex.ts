@@ -56,6 +56,12 @@ export class LocalDuplex implements DuplexDriver {
 		this.#client.emit({ type: "changed" });
 	}
 
+	get leftMs() {
+		return this.#playback.leftMs;
+	}
+	sentenceArrived(more: boolean) {
+		this.#playback.sentenceArrived(more);
+	}
 	get speaking() {
 		return this.#playback.speaking;
 	}
@@ -75,7 +81,7 @@ export class LocalDuplex implements DuplexDriver {
 		if (this.#signal.aborted) return;
 		switch (command.type) {
 			case "start":
-				return this.#playback.startPcmStream(command.rate);
+				return this.#playback.startPcmStream(command.rate, command.voice);
 			case "finish":
 				return void this.#playback.finishPcmStream();
 			case "agent":

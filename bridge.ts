@@ -8,7 +8,7 @@
 // the same room (the room says a sentence asked twice once). The socket closes when the person may no longer send to
 // the session's agent, when the service goes, or when the page goes.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	type Ctx,
 	checkValue,
@@ -20,10 +20,12 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, Http, type HttpRequest, People, SessionAccess } from "@earendil-works/pi-roam/v1/server";
-import { MAX_SPEAK_TEXT, ROOM_PATH } from "./contract.ts";
+import { MAX_SPEAK_TEXT, ROOM_PATH, START_PATH } from "./contract.ts";
+import { openRoom } from "./door.ts";
+import { writeLog } from "./page-log.ts";
 import { voicePlugin } from "./plugin.ts";
 import { RoomLease, serveRoomLease } from "./room-lease.ts";
-import { usableSpeech, withToken } from "./speech.ts";
+import { usableSpeech } from "./speech.ts";
 import { prefix } from "./voice/room-proof.ts";
 
 /** A browser's text commands the room takes (anything else is dropped): p2's voice protocol, the owner's. */
@@ -48,8 +50,18 @@ export function serveBridge(host: FacetHost<PiRoamPrincipal>): void {
 		self.contribute(Http, {
 			sockets: {
 				[`${ROOM_PATH}/:session/:conversation`]: {
-					handler: (socket, request, ctx) => bridge(socket, request, ctx),
+					handler: (socket, request, ctx) => {
+						const { session, conversation } = request.params;
+						if (
+							checkValue(SessionId, session) !== undefined ||
+							checkValue(ConversationKey, conversation) !== undefined
+						)
+							return socket.close(1008, "Not a conversation");
+						return bridge(socket, request, ctx, { session: session as SessionId, conversation: conversation! });
+					},
 				},
+				// On the start page there is no session to share the room with: each connection has its own.
+				[START_PATH]: { handler: (socket, request, ctx) => bridge(socket, request, ctx, undefined) },
 			},
 			maxPayload: MAX_PAYLOAD,
 		});
@@ -62,16 +74,16 @@ export function roomOf(session: string, conversation: string, person: string): s
 	return `p2-roam-${hash}`;
 }
 
-/** Bridges the page's `socket` to the person's room, while they may send to the session's agent. */
-async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx: Ctx): Promise<void> {
-	const { session, conversation } = request.params;
+/** Bridges the page's `socket` to the person's room `at` a conversation, while they may send to the session's agent. */
+async function bridge(
+	socket: import("ws").WebSocket,
+	request: HttpRequest,
+	ctx: Ctx,
+	at: { readonly session: SessionId; readonly conversation: string } | undefined,
+): Promise<void> {
 	const principal = ctx.principal as PiRoamPrincipal | undefined;
-	if (
-		checkValue(SessionId, session) !== undefined ||
-		checkValue(ConversationKey, conversation) !== undefined ||
-		principal?.kind !== "person"
-	) {
-		socket.close(1008, "Not a conversation");
+	if (principal?.kind !== "person") {
+		socket.close(1008, "Not a person");
 		return;
 	}
 	const person = principal.person;
@@ -92,44 +104,35 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 	socket.on("close", uncount);
 
 	// Send on the session's agent thing, followed while the socket lives: taken back, the room ends at once.
-	let access: Awaited<ReturnType<Awaited<ReturnType<typeof ctx.get<typeof SessionAccess>>>["answer"]["watch"]>>;
+	let access:
+		| Awaited<ReturnType<Awaited<ReturnType<typeof ctx.get<typeof SessionAccess>>>["answer"]["watch"]>>
+		| undefined;
 	try {
-		const ref = await ctx.get(SessionAccess, { session: session as SessionId, callerKey: callerKey(principal) });
-		access = await ref.answer.watch(ctx);
+		if (at !== undefined) {
+			const ref = await ctx.get(SessionAccess, { session: at.session, callerKey: callerKey(principal) });
+			access = await ref.answer.watch(ctx);
+		}
 	} catch {
 		socket.close(1008, "Not available");
 		return;
 	}
 	const sends = (answer: { readonly ticks: readonly string[] } | null) => answer?.ticks.includes("send") ?? false;
-	if (!sends(access.value)) {
+	if (access !== undefined && !sends(access.value)) {
 		void access.stop();
 		socket.close(1008, "You may not send to this session's agent");
 		return;
 	}
 	const speech = await usableSpeech(ctx);
 	if (speech === undefined) {
-		void access.stop();
+		void access?.stop();
 		socket.close(UNSET_CODE, "The speech service isn't set up, or isn't pi-speech: see Global's Settings");
 		return;
 	}
-	const room = roomOf(session!, conversation!, person);
 	const owner = person.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "person";
 	const name = await personName(ctx, person);
-	const upstream = await withToken(
-		speech,
-		ctx,
-		async (token) =>
-			// Node's WebSocket (undici) takes headers beside the protocols.
-			new WebSocket(`${speech.url.replace(/^http/, "ws")}/room`, {
-				headers: {
-					Authorization: `Bearer ${token}`,
-					"X-Room": room,
-					"X-Participant-Id": owner,
-					"X-Participant-Name": encodeURIComponent(name.slice(0, 64)),
-					"X-Participant-Role": "owner",
-				},
-			} as unknown as string[]),
-	);
+	const quiet = request.query.get("quiet") === "1";
+	const room = roomOf(at?.session ?? "start", at?.conversation ?? randomUUID(), person);
+	const upstream = await openRoom(speech, room, { id: person, name }, ctx, quiet);
 	upstream.binaryType = "arraybuffer";
 	// Commands sent before the service answers wait for it (microphone frames are dropped: a few ms).
 	const early: string[] = [];
@@ -145,10 +148,10 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 		if (!closed && socket.readyState === socket.OPEN) socket.send(`${prefix}ended`);
 	};
 	const enroll = async () => {
-		if (enrolled || !welcome) return revoke();
+		if (!at || !access || enrolled || !welcome) return revoke();
 		enrolled = true;
 		try {
-			const ref = await ctx.get(RoomLease, { session: session as SessionId, caller: callerKey(principal) });
+			const ref = await ctx.get(RoomLease, { session: at.session, caller: callerKey(principal) });
 			const watch = await ref.guard.watch(ctx);
 			if (closed) {
 				void watch.stop();
@@ -174,7 +177,7 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 		if (closed) return;
 		closed = true;
 		revoke();
-		void access.stop().catch(() => {});
+		void access?.stop().catch(() => {});
 		uncount();
 		try {
 			socket.close(code, reason);
@@ -183,10 +186,10 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 			upstream.close();
 		} catch {}
 	};
-	access.start(async (call) => {
+	access?.start(async (call) => {
 		if (call.kind !== "value" || call.retired || !sends(call.value)) close(1008, "Access ended");
 	});
-	void access.closed.then(() => close(1008, "Access ended"));
+	void access?.closed.then(() => close(1008, "Access ended"));
 	upstream.addEventListener("open", () => {
 		for (const command of early.splice(0)) upstream.send(command);
 	});
@@ -226,12 +229,27 @@ async function bridge(socket: import("ws").WebSocket, request: HttpRequest, ctx:
 			} catch {}
 			return revoke();
 		}
+		const batch = logOf(text);
+		if (batch !== undefined) {
+			writeLog(person, batch);
+			return;
+		}
 		if (!isCommand(text)) return;
 		if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
 		else if (upstream.readyState === WebSocket.CONNECTING && early.length < 64) early.push(text);
 	});
 	socket.on("close", () => close());
 	if (socket.readyState !== socket.OPEN) close();
+}
+
+/** The page's log lines, which come over this connection too and stay here (`page-log.ts`); undefined for anything else. */
+export function logOf(text: string): unknown {
+	if (!text.startsWith('{"type":"log"')) return undefined;
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
 }
 
 /** Whether `text` is a command the room takes from its owner (`COMMANDS`), a sentence no longer than the service's. */

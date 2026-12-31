@@ -9,6 +9,13 @@ export type OutputParticipant = {
 	hold?(signal: AbortSignal): boolean;
 	monitor?(signal: AbortSignal, proof: Monitor): void;
 	devices?: ProviderDevices;
+	record?(
+		event: Event,
+		owner: AbortSignal,
+		handle: string,
+		lost: () => void,
+		frame?: (samples: Float32Array, rate: number) => void,
+	): Promise<import("../capture.ts").Capture>;
 	openDuplex(signal: AbortSignal): AudioDriver;
 	preview(owner: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;
 };
@@ -121,7 +128,7 @@ export class ManagedMedia implements VoiceMedia {
 			policyGuard: () => driver.policyGuard(),
 			dispatch(command) {
 				if (!driver.signal.aborted && command.type !== "check" && command.type !== "visibility")
-					driver.dispatch(command);
+					driver.dispatch(command.type === "start" ? { type: "start", rate: command.rate } : command);
 			},
 			start: (client) =>
 				driver.start(

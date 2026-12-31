@@ -11,7 +11,7 @@ export type DuplexClient = {
 };
 
 export type DuplexCommand =
-	| { type: "start"; rate: number }
+	| { type: "start"; rate: number; voice?: string }
 	| { type: "agent"; pcm: Uint8Array; rate?: number }
 	| { type: "human"; id: string; pcm: Uint8Array; rate: number }
 	| { type: "cancel"; reason: string; bargeIn: boolean }
@@ -24,6 +24,8 @@ export type DuplexCommand =
 export type DuplexDriver = {
 	readonly muted: boolean;
 	readonly inputRequested: boolean;
+	readonly leftMs?: number;
+	sentenceArrived?(more: boolean): void;
 	readonly speaking: boolean;
 	readonly echoCancellation: boolean;
 	start(client: DuplexClient, duplex: boolean, muted?: boolean): Promise<void>;

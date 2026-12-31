@@ -1,4 +1,0 @@
-/models
-*.wav
-/crates/server/tests/fixtures/more*
-*.pcm

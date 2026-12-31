@@ -1,15 +1,16 @@
 {
 	"name": "badlogic-voice",
-	"version": "0.2.1",
+	"version": "0.4.0",
 	"description": "Talk to a session's agent by voice: a microphone button in every session's composer streams your speech to a speech service, each finished utterance is sent as your message, and the agent's answers are read aloud sentence by sentence. Talking over an answer stops it; saying \"stop\" also stops the agent.",
 	"keywords": [
 		"pi-roam-plugin"
 	],
 	"license": "MIT",
-	"repository": "github:badlogic/pi-roam-voice",
+	"repository": "github:anulman/pi-roam-voice",
 	"type": "module",
 	"exports": {
-		"./contract": "./contract.ts"
+		"./contract": "./contract.ts",
+		"./contract.server": "./contract.server.ts"
 	},
 	"files": [
 		"*.ts",
@@ -17,7 +18,6 @@
 		"*.css",
 		"plugin.json",
 		"voice/",
-		"bin/",
 		"licenses/",
 		"CHANGELOG.md",
 		"THIRD-PARTY-NOTICES.md"
@@ -41,7 +41,6 @@
 	"scripts": {
 		"format": "biome check --write .",
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
-		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
-		"package": "node scripts/package.mjs"
+		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\""
 	}
 }
