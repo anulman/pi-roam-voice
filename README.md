@@ -27,7 +27,8 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
   The screen stays on while voice mode runs, where the browser can keep it on. If the browser holds the audio back
   after a locked screen, tap in the active conversation to let it play.
 - **Switch chats:** Voice stays in the original conversation on this page. Unless muted, your speech still goes
-  there. Other chat composers show its name. Tap the name to go back and control Voice, or **Move it here** to
+  there. In another chat, tap the mic and orb with the arrow badge to see where Voice is running.
+  Choose **Return** to go back, or **Move here** to
   end the old session and start in this chat with the same mute state. If the new microphone is denied, the
   original session stays off. Closing the page ends Voice.
 

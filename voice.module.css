@@ -184,46 +184,141 @@
 	}
 }
 .away {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	border: 0;
+	border-radius: 20px;
+	min-height: 44px;
+	padding: 0 7px;
+	font-size: 16px;
+	color: inherit;
+	background: transparent;
+	cursor: pointer;
+}
+.away:hover,
+.away[aria-expanded="true"] {
+	background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.awayOrb {
+	position: relative;
+	flex: none;
+	display: inline-block;
+	width: 19px;
+	height: 19px;
+	border-radius: 50%;
+	background: radial-gradient(circle at 32% 27%, #fafffb, #b7edc7 19%, #63bd7e 48%, #378854 83%);
+	box-shadow:
+		0 0 6px #6ce49580,
+		0 0 13px #6ce49528;
+}
+[data-voice-away="muted"] .awayOrb,
+[data-voice-away-popup="muted"] .awayOrb {
+	background: radial-gradient(circle at 32% 27%, #fff5e0, #f1c68c 25%, #9a7148 76%);
+	box-shadow: 0 0 0 1px #ffc78055;
+}
+.badge {
+	position: absolute;
+	top: -7px;
+	right: -7px;
+	display: grid;
+	place-items: center;
+	border: 2px solid light-dark(#fff, #2d2d2d);
+	border-radius: 50%;
+	background: light-dark(#202226, #f2f3f5);
+	color: light-dark(#fff, #1b1c1d);
+	width: 16px;
+	height: 16px;
+	box-sizing: border-box;
+}
+.badge svg {
+	width: 11px;
+	height: 11px;
+}
+.awayPopup {
+	position: relative;
+	width: min(307px, calc(100vw - 24px));
+	max-height: min(80dvh, var(--available-height, 80dvh));
+	overflow: auto;
+	box-sizing: border-box;
+	border-radius: 17px;
+	padding: 13px;
+	gap: 0;
+}
+.awayClose {
+	position: absolute;
+	right: 2px;
+	top: 2px;
+	width: 42px;
+	height: 42px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+	color: var(--semantic-color-text-secondary);
+}
+.origin {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-size: 13px;
+	font-weight: 580;
+	margin-right: 30px;
+	color: light-dark(#196239, #8edca9);
+}
+[data-voice-away-popup="muted"] .origin {
+	color: light-dark(#86510c, #ffc780);
+}
+.origin .awayOrb {
+	width: 10px;
+	height: 10px;
+}
+.awayName {
+	font-size: 17px;
+	line-height: 1.25;
+	margin: 6px 26px 4px 0;
+	overflow-wrap: anywhere;
+	max-height: 3.75em;
+	overflow: auto;
+}
+.awayDetail {
+	margin: 0 0 12px;
+	font-size: 13px;
+	line-height: 1.42;
+	color: var(--semantic-color-text-secondary);
+}
+.awayActions {
+	display: flex;
+	gap: 8px;
+}
+.awayActions a,
+.awayActions button {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	gap: 0.35em;
-	contain: inline-size;
-	inline-size: 100%;
-	min-inline-size: 0;
-	font-size: 12px;
-}
-.away svg {
-	flex: none;
-}
-.away span {
-	flex: none;
-	max-inline-size: 40%;
-}
-.away a {
-	min-inline-size: 3em;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-.away a,
-.away button {
-	color: inherit;
-	text-decoration: underline;
-	text-underline-offset: 2px;
-}
-.away button {
-	flex: none;
-	white-space: nowrap;
+	gap: 4px;
+	flex: 1;
+	min-width: 0;
+	min-height: 44px;
+	padding: 0;
+	border: none;
+	border-radius: 11px;
 	font: inherit;
+	font-size: 14px;
+	font-weight: 550;
 	cursor: pointer;
-	background: none;
-	border: 0;
-	min-height: 36px;
-	padding: 0 0.35em;
+	color: inherit;
+	background: light-dark(#eceff1, #383b3e);
 }
-.away button:disabled {
-	opacity: 0.6;
+.awayActions a {
+	background: #c1e4ff;
+	color: #143449;
+	text-decoration: none;
+}
+.awayActions button:disabled {
+	opacity: 0.55;
 	cursor: default;
 }
 .statusMic {

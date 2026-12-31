@@ -20,6 +20,7 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type Action,
+	CloseIcon,
 	type Held,
 	Popover,
 	useAction,
@@ -109,7 +110,7 @@ export function VoiceStatus({ where }: ComposerButtonProps) {
 	if (where.session === undefined || where.conversation === undefined) return null;
 	const key = `${where.session}#${where.conversation}`;
 	const active = activeRoom();
-	if (active && active.key !== key) return <MoveVoice active={active} target={rooms.get(key)} />;
+	if (active && active.key !== key) return null;
 	const engine = rooms.get(key)?.engine;
 	const refusal = engine?.running ? undefined : refused.get(key);
 	if (engine !== undefined && !engine.running && (refusal !== undefined || (setupText && remembered.has(key)))) {
@@ -135,7 +136,25 @@ export function VoiceStatus({ where }: ComposerButtonProps) {
 	);
 }
 
-function useVoiceLink(active: Room, target?: Room, close?: () => void) {
+function AwayArrow() {
+	return (
+		<svg
+			aria-hidden="true"
+			viewBox="0 0 24 24"
+			width="15"
+			height="15"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2.5"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+		>
+			<path d="M5 19 19 5M6 5h13v13" />
+		</svg>
+	);
+}
+
+function useVoiceLink(active: Room, close: () => void, target?: Room) {
 	const { t } = useMessages(messages);
 	const session = useWorkspace(active.session, ["info"]);
 	const conversations = usePaneConversations(active.session);
@@ -159,18 +178,26 @@ function useVoiceLink(active: Room, target?: Room, close?: () => void) {
 	const label = t(active.engine?.muted ? "mutedIn" : "activeIn");
 	const link = (
 		<a
-			data-voice-return={close ? undefined : ""}
+			data-voice-return={target ? "" : undefined}
+			aria-label={target ? t("returnTo", caption) : undefined}
 			title={caption}
 			href={main.kind === "ready" ? links.href(chat, to) : undefined}
 			onClick={(event) => {
 				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
 				event.preventDefault();
-				close?.();
+				close();
 				if (target?.session === active.session && open) open(active.conversation);
 				else if (main.kind === "ready") links.open(chat, to);
 			}}
 		>
-			{caption}
+			{target ? (
+				<>
+					<AwayArrow />
+					{t("returnChat")}
+				</>
+			) : (
+				caption
+			)}
 		</a>
 	);
 	return { caption, label, link };
@@ -179,7 +206,7 @@ function useVoiceLink(active: Room, target?: Room, close?: () => void) {
 function VoiceIndicator({ active }: { active: Room }) {
 	const popup = usePopup();
 	const trigger = useRef<HTMLButtonElement>(null);
-	const { caption, label, link } = useVoiceLink(active, undefined, () => popup.onOpenChange(false));
+	const { caption, label, link } = useVoiceLink(active, () => popup.onOpenChange(false));
 	const muted = active.engine?.muted;
 	return (
 		<TitleBarItem>
@@ -233,41 +260,79 @@ function useShownControl() {
 	}, [shown]);
 }
 
-function MoveVoice({ active, target }: { active: Room; target: Room | undefined }) {
+function MoveVoice({ active, target }: { active: Room; target: Room }) {
 	const { t } = useMessages(messages);
 	useShownControl();
-	const { label, link } = useVoiceLink(active, target);
+	const popup = usePopup();
+	const { caption, label, link } = useVoiceLink(active, () => popup.onOpenChange(false), target);
 	const source = active.engine;
 	if (!source?.running) return null;
+	const state = source.muted ? "muted" : "active";
 	return (
-		<span className={styles.away} data-voice-away="" aria-live="polite">
-			{source.muted ? <MicOffIcon /> : <MicIcon />}
-			<span>{label}</span>
-			{link}
-			<button
-				type="button"
-				disabled={!canMove(source, target)}
-				data-voice-move=""
-				onClick={(event) => {
-					if (
-						!event.isTrusted ||
-						document.visibilityState !== "visible" ||
-						activeRoom() !== active ||
-						active.engine !== source ||
-						!target?.engine ||
-						rooms.get(target.key) !== target
-					)
-						return;
-					const next = target.engine;
-					moveVoice(source, target, (muted) => {
-						remembered.delete(active.key);
-						startVoice(target.key, next, true, muted);
-					});
-				}}
+		<Popover.Root popup={popup}>
+			<Popover.Trigger
+				className={styles.away}
+				data-voice-away={state}
+				data-passive-status=""
+				aria-label={`${label} ${caption}`}
 			>
-				{t("moveHere")}
-			</button>
-		</span>
+				{source.muted ? <MicOffIcon /> : <MicIcon />}
+				<span className={styles.awayOrb} aria-hidden="true">
+					<span className={styles.badge}>
+						<AwayArrow />
+					</span>
+				</span>
+			</Popover.Trigger>
+			<Popover.Portal>
+				<Popover.Positioner side="top" align="end" sideOffset={9}>
+					<Popover.Popup className={styles.awayPopup} data-voice-away-popup={state} data-passive-status="">
+						<Popover.Close
+							className={styles.awayClose}
+							aria-label={t("closeVoiceDetails")}
+							data-voice-away-close=""
+						>
+							<CloseIcon />
+						</Popover.Close>
+						<div className={styles.origin} aria-live="polite">
+							<span className={styles.awayOrb} aria-hidden="true" />
+							{t(source.muted ? "awayMuted" : "awayActive")}
+						</div>
+						<Popover.Title className={styles.awayName} title={caption}>
+							{caption}
+						</Popover.Title>
+						<Popover.Description className={styles.awayDetail}>
+							{t(source.muted ? "awayKeepMute" : "awayDestination")}
+						</Popover.Description>
+						<div className={styles.awayActions}>
+							{link}
+							<button
+								type="button"
+								disabled={!canMove(source, target)}
+								data-voice-move=""
+								onClick={(event) => {
+									if (
+										!event.isTrusted ||
+										document.visibilityState !== "visible" ||
+										activeRoom() !== active ||
+										active.engine !== source ||
+										!target.engine ||
+										rooms.get(target.key) !== target
+									)
+										return;
+									const next = target.engine;
+									moveVoice(source, target, (muted) => {
+										remembered.delete(active.key);
+										startVoice(target.key, next, true, muted);
+									});
+								}}
+							>
+								{t("moveHere")}
+							</button>
+						</div>
+					</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
 	);
 }
 
@@ -299,7 +364,11 @@ export function VoiceButton({ where: { session, conversation } }: ComposerButton
 	useSyncExternalStore(live.subscribe, () => live.version);
 	const room = rooms.get(`${session}#${conversation}`);
 	const active = activeRoom();
-	if (!room?.engine || (active && active !== room)) return null;
+	const shown = usePaneShown();
+	if (!room) return null;
+	if (active && active !== room)
+		return shown ? <MoveVoice key={`${room.key}:${active.key}`} active={active} target={room} /> : null;
+	if (!room.engine) return null;
 	return <VoiceControl key={room.key} room={room} engine={room.engine} />;
 }
 
