@@ -143,10 +143,10 @@ export class ManagedMedia implements VoiceMedia {
 						},
 					},
 					this.inputId,
-					!!this.startMuted,
+					this.startMuted,
 				),
 		};
 	}
 	inputId = "";
-	startMuted: boolean | "headset" = false;
+	startMuted = false;
 }

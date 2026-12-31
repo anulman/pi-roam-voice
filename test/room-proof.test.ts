@@ -63,8 +63,7 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 		() => producer,
 	);
 	t.after(() => engine.stop());
-	let muted = false,
-		headsetMuted = false;
+	let muted = false;
 	const participant: OutputParticipant = {
 		continuity: { state: "live", subscribe: () => () => {} },
 		hold: rejoin ? (signal) => !signal.aborted && proof.hold() : undefined,
@@ -81,9 +80,6 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 				get muted() {
 					return muted;
 				},
-				get headsetMuted() {
-					return headsetMuted;
-				},
 				get inputRequested() {
 					return !muted;
 				},
@@ -92,17 +88,13 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 				async probe() {},
 				async start(c, _input, quiet) {
 					muted = !!quiet;
-					headsetMuted = false;
 					client = c;
 				},
 				dispatch(command) {
 					events.push(command.type);
 					if (command.type === "cancel" && events.includes("agent"))
 						client.emit({ type: "ignore-until", value: Date.now() + 500 });
-					if (command.type === "mute") {
-						muted = command.muted;
-						headsetMuted = muted && command.headset === true;
-					}
+					if (command.type === "mute") muted = command.muted;
 				},
 				policyGuard() {
 					return () => {};
@@ -120,20 +112,17 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 	return start();
 }
 
-it("only a fresh owner welcome restores headset control, never an earlier or manual mute", async (t) => {
+it("a fresh start does not inherit mute or override a new mute before welcome", async (t) => {
 	const { engine, latest } = await setup(t);
-	for (const kind of ["headset", "manual", "override"]) {
-		engine.stop();
-		await engine.start({ duplex: true, trusted: true, muted: kind === "manual" ? true : "headset" });
-		await Promise.resolve();
-		assert.equal(engine.restoreMute, true);
-		if (kind === "override") engine.setMuted(true);
-		latest().event(welcome);
-		assert.equal(engine.muted, true);
-		assert.equal(engine.restoreMute, kind === "headset" ? "headset" : true);
+	for (const mode of ["normal", "mute during startup", "move muted"]) {
 		engine.setMuted(true);
+		engine.stop();
+		await engine.start({ duplex: true, trusted: true, muted: mode === "move muted" });
+		await Promise.resolve();
+		assert.equal(engine.muted, mode === "move muted");
+		if (mode === "mute during startup") engine.setMuted(true);
 		latest().event(welcome);
-		assert.equal(engine.restoreMute, true);
+		assert.equal(engine.muted, mode !== "normal");
 	}
 	engine.stop();
 });

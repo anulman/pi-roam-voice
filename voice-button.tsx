@@ -336,7 +336,7 @@ function mayStart(key: string, engine: VoiceEngine, trusted: boolean) {
 	);
 }
 
-function startVoice(key: string, engine: VoiceEngine, trusted: boolean, muted: boolean | "headset" = false) {
+function startVoice(key: string, engine: VoiceEngine, trusted: boolean, muted = false) {
 	if (!mayStart(key, engine, trusted)) return;
 	remembered.delete(key);
 	refused.delete(key);
@@ -752,10 +752,9 @@ function useVoiceEngine({
 				phase: () => engine.devicePhase,
 				canStart: idle,
 				canSelect: idle,
-				muted: () => engine.restoreMute,
-				start(event, muted) {
+				start(event) {
 					if (!accept(event)) return false;
-					startVoice(key, engine, true, muted);
+					startVoice(key, engine, true);
 					return engine.running;
 				},
 				select(id, event) {

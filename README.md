@@ -21,7 +21,8 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
   microphone beside it mutes you while keeping voice mode on. Speech already sent to the room can still finish as a message after you mute.
 - **Your voice:** Your settings → Voice: the voice (a tap plays it), the language it speaks, the speed, and the pause before what you said is sent. These are your preferences:
   the same in every conversation and on every browser.
-- **Headset mute:** Where the browser exposes microphone controls, the headset can mute and unmute Voice. After a clean refresh, restoring headset-muted Voice still requires a fresh headset action or an on-screen tap to unmute. If you muted on screen, or Voice cannot confirm how it was muted, use the on-screen button to unmute.
+- **After a page reload:** The Restore card says when Voice will start unmuted. Tap **Restore** to start a new session, even if you were previously muted, or **Dismiss** to leave Voice off. A network reconnect in the same page does not unmute you.
+- **Headset mute:** Where the browser exposes microphone controls, the headset can mute and unmute Voice. If you mute on screen, use the on-screen button to unmute.
 - **On a phone:** the tap that turns voice mode on also unlocks the audio (iOS Safari plays audio only after a tap).
   The screen stays on while voice mode runs, where the browser can keep it on. If the browser holds the audio back
   after a locked screen, tap in the active conversation to let it play.
