@@ -33,6 +33,7 @@ import {
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
+import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useMainConversation, usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ComposerButtonProps, useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -65,6 +66,7 @@ function activeRoom() {
 	for (const room of rooms.values()) if (room.engine?.running) return room;
 }
 const live = {
+	shownControls: 0,
 	listeners: new Set<() => void>(),
 	version: 0,
 	changed(): void {
@@ -218,8 +220,22 @@ function VoiceIndicator({ active }: { active: Room }) {
 	);
 }
 
+function useShownControl() {
+	const shown = usePaneShown();
+	useLayoutEffect(() => {
+		if (!shown) return;
+		live.shownControls++;
+		live.changed();
+		return () => {
+			live.shownControls--;
+			live.changed();
+		};
+	}, [shown]);
+}
+
 function MoveVoice({ active, target }: { active: Room; target: Room | undefined }) {
 	const { t } = useMessages(messages);
+	useShownControl();
 	const { label, link } = useVoiceLink(active, target);
 	const source = active.engine;
 	if (!source?.running) return null;
@@ -394,6 +410,7 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 	const setup = service.kind === "ready" ? service.held.data.setup : undefined;
 	const setupText = useSetupText()(setup);
 	const sheet = useSheet();
+	useShownControl();
 	const { key, ready } = room;
 	// The orb follows the sound frame by frame, outside React.
 	const orb = useRef<HTMLSpanElement>(null);
@@ -610,9 +627,11 @@ export function VoiceLifetime() {
 			{[...rooms.values()].map((room) => (
 				<VoiceBinding key={room.key} room={room} />
 			))}
-			{active && (active.engine?.devicePhase === "active" || active.engine?.devicePhase === "reconnecting") && (
-				<VoiceIndicator key={active.key} active={active} />
-			)}
+			{active &&
+				live.shownControls === 0 &&
+				(active.engine?.devicePhase === "active" || active.engine?.devicePhase === "reconnecting") && (
+					<VoiceIndicator key={active.key} active={active} />
+				)}
 		</>
 	);
 }
