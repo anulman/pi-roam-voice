@@ -63,7 +63,8 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 		() => producer,
 	);
 	t.after(() => engine.stop());
-	let muted = false;
+	let muted = false,
+		headsetMuted = false;
 	const participant: OutputParticipant = {
 		continuity: { state: "live", subscribe: () => () => {} },
 		hold: rejoin ? (signal) => !signal.aborted && proof.hold() : undefined,
@@ -80,20 +81,28 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 				get muted() {
 					return muted;
 				},
+				get headsetMuted() {
+					return headsetMuted;
+				},
 				get inputRequested() {
 					return !muted;
 				},
 				speaking: false,
 				prepare() {},
 				async probe() {},
-				async start(c) {
+				async start(c, _input, quiet) {
+					muted = !!quiet;
+					headsetMuted = false;
 					client = c;
 				},
 				dispatch(command) {
 					events.push(command.type);
 					if (command.type === "cancel" && events.includes("agent"))
 						client.emit({ type: "ignore-until", value: Date.now() + 500 });
-					if (command.type === "mute") muted = command.muted;
+					if (command.type === "mute") {
+						muted = command.muted;
+						headsetMuted = muted && command.headset === true;
+					}
 				},
 				policyGuard() {
 					return () => {};
@@ -110,6 +119,24 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 	}
 	return start();
 }
+
+it("only a fresh owner welcome restores headset control, never an earlier or manual mute", async (t) => {
+	const { engine, latest } = await setup(t);
+	for (const kind of ["headset", "manual", "override"]) {
+		engine.stop();
+		await engine.start({ duplex: true, trusted: true, muted: kind === "manual" ? true : "headset" });
+		await Promise.resolve();
+		assert.equal(engine.restoreMute, true);
+		if (kind === "override") engine.setMuted(true);
+		latest().event(welcome);
+		assert.equal(engine.muted, true);
+		assert.equal(engine.restoreMute, kind === "headset" ? "headset" : true);
+		engine.setMuted(true);
+		latest().event(welcome);
+		assert.equal(engine.restoreMute, true);
+	}
+	engine.stop();
+});
 
 it("only the enrolled, live route may keep the same session across a page remount", async (t) => {
 	const { engine, participant, room, opens } = await setup(t);
