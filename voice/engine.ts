@@ -54,7 +54,7 @@ import {
 } from "./protocol.ts";
 import { prefix, RoomProof } from "./room-proof.ts";
 import { isStopCommand, SpeechChunker } from "./speech-text.ts";
-import { PendingTranscripts, voiceMessage } from "./transcripts.ts";
+import { PendingTranscripts, type TranscriptTarget, voiceMessage } from "./transcripts.ts";
 
 /**
  * `preparing`: an answer's speech is asked for and nothing plays yet; `speaking`: the speech stream is open;
@@ -101,7 +101,7 @@ function follow<T>(
  * What voice mode needs of the conversation: its view, and sending (with a request ID kept across retries, so the
  * server admits a message once) and stopping as the owner.
  */
-export type VoiceChat = {
+export type VoiceChat = TranscriptTarget & {
 	readonly view: Watchable<ConversationView | null>;
 	/** Chat mode is on: people talk with each other, Pi answers when addressed (`voiceMessage`). */
 	readonly chatMode: boolean;
@@ -109,9 +109,6 @@ export type VoiceChat = {
 	readonly agentName: string;
 	/** The page's `overlap` (`useAction`'s), through which the engine follows `view`. */
 	readonly run: Action["overlap"];
-	send(text: string, requestId: string): Promise<unknown>;
-	/** Aborts the run (as the Stop button); the caller's queued inputs come back as text. */
-	stop(): Promise<{ readonly restored: readonly string[] }>;
 };
 
 /** The voice (an ID of the speech server's), the speed and the language. */

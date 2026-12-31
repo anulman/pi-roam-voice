@@ -4,9 +4,12 @@
 // its request ID across attempts, so one the server already admitted is not placed twice.
 import { isChordError } from "@earendil-works/pi-roam/v1";
 
+import type { Provenance } from "./send.ts";
+
 /** Where transcripts go: the conversation's current reference. */
 export type TranscriptTarget = {
-	send(text: string, requestId: string): Promise<unknown>;
+	capture?(): Provenance | undefined;
+	send(text: string, requestId: string, provenance?: Provenance): Promise<unknown>;
 	/** Aborts the run; inputs still queued are withdrawn, and the caller's own come back as text. */
 	stop(): Promise<{ readonly restored: readonly string[] }>;
 };
@@ -30,7 +33,7 @@ export type TranscriptOptions = {
 	slowMs?: number;
 };
 
-type Pending = { text: string; requestId: string; attempted: boolean; interrupts: boolean };
+type Pending = { provenance?: Provenance; text: string; requestId: string; attempted: boolean; interrupts: boolean };
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -82,7 +85,7 @@ export class PendingTranscripts {
 		clearTimeout(this.#carryTimer);
 		this.#carryTimer = setTimeout(() => {
 			const alone = this.#carried.splice(0);
-			if (alone.length > 0) this.push(alone.join("\n\n"), false);
+			if (alone.length > 0) this.#enqueue(alone.join("\n\n"), false);
 		}, this.#options.carryMs ?? 10_000);
 	}
 
@@ -107,6 +110,10 @@ export class PendingTranscripts {
 
 	/** Queues `text`; one that `interrupts` stops a busy run before it is sent (`voiceMessage`). */
 	push(text: string, interrupts = true): void {
+		const provenance = this.#carried.length ? undefined : this.#options.target()?.capture?.();
+		this.#enqueue(text, interrupts, provenance);
+	}
+	#enqueue(text: string, interrupts: boolean, provenance?: Provenance): void {
 		if (this.#carried.length > 0) {
 			clearTimeout(this.#carryTimer);
 			text = [...this.#carried.splice(0), text].join("\n\n");
@@ -119,7 +126,7 @@ export class PendingTranscripts {
 			this.#options.onError("Too many messages waiting; dropped one");
 		}
 		// A random id per message, kept across its retries: the session takes a repeated one once.
-		this.#items.push({ text, requestId: crypto.randomUUID(), attempted: false, interrupts });
+		this.#items.push({ text, provenance, requestId: crypto.randomUUID(), attempted: false, interrupts });
 		this.#options.log(`transcript queued (${this.#items.length} waiting)`);
 		void this.flush();
 	}
@@ -160,6 +167,7 @@ export class PendingTranscripts {
 				if (!this.#items.includes(item)) continue;
 				if (!item.attempted && this.#carried.length > 0) {
 					clearTimeout(this.#carryTimer);
+					item.provenance = undefined;
 					item.text = [...this.#carried.splice(0), item.text].join("\n\n");
 				}
 				const chat = target();
@@ -187,12 +195,13 @@ export class PendingTranscripts {
 						// This person's messages still queued were withdrawn by the stop: they go with this one, not lost.
 						const restored = stopped?.restored.filter((text) => text.trim()) ?? [];
 						if (restored.length > 0) {
+							item.provenance = undefined;
 							item.text = [...restored, item.text].join("\n\n");
 							log(`stopped; ${restored.length} queued message(s) of yours go with this one`);
 						} else log("stopped");
 					}
 					if (!this.#items.includes(item)) continue;
-					await chat.send(item.text, item.requestId);
+					await chat.send(item.text, item.requestId, item.provenance);
 					const at = this.#items.indexOf(item);
 					if (at >= 0) this.#items.splice(at, 1);
 					this.#setWaiting(false);

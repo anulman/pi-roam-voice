@@ -48,6 +48,7 @@ import { voicePlugin } from "./plugin.ts";
 import { microphoneError, type VoiceChat, VoiceEngine, type VoicePhase } from "./voice/engine.ts";
 import { canMove, moveVoice } from "./voice/move.ts";
 import { orbAction } from "./voice/orb.ts";
+import { transcriptSender } from "./voice/send.ts";
 import { useOutput } from "./voice/use-output.ts";
 import styles from "./voice.module.css";
 import { SetupSheet, tapOf, useSetupText } from "./voice-setup.tsx";
@@ -649,7 +650,12 @@ type Calls = Pick<EngineInputs, "feed" | "serviceHeld" | "voices" | "choice" | "
 	run: Action["overlap"];
 	ask: Action["overlap"];
 };
-function createSession(session: SessionId, conversation: ConversationKey, initial: Calls) {
+function createSession(
+	host: ReturnType<typeof useHost>,
+	session: SessionId,
+	conversation: ConversationKey,
+	initial: Calls,
+) {
 	const now = { current: initial };
 	const engine = new VoiceEngine(
 		{
@@ -665,7 +671,7 @@ function createSession(session: SessionId, conversation: ConversationKey, initia
 				return answer.url;
 			},
 		},
-		() => chatOf(now.current.feed, now.current.run),
+		() => chatOf(host, now.current.feed, now.current.run),
 		() => resolved(now.current.voices, now.current.choice),
 		live.changed,
 		() => true,
@@ -734,7 +740,7 @@ function useVoiceEngine({
 	const me = useMe();
 	const person = me?.kind === "person" ? me.person : undefined;
 	const [binding, setBinding] = useState(() =>
-		createSession(session, conversation, { feed, serviceHeld, voices, choice, run, ask, mode }),
+		createSession(host, session, conversation, { feed, serviceHeld, voices, choice, run, ask, mode }),
 	);
 	const { engine, now } = binding;
 	useLayoutEffect(() => engine.diagnostics.attach({ session, conversation }), [engine, session, conversation]);
@@ -897,7 +903,11 @@ const wasOn = new WeakSet<object>();
  * The conversation as voice mode uses it: its view (Read), sending as the person (Send), stopping the agent (Stop),
  * each call through `run`.
  */
-function chatOf(feed: Held<typeof AgentConversation> | undefined, run: Action["overlap"]): VoiceChat | undefined {
+function chatOf(
+	host: ReturnType<typeof useHost>,
+	feed: Held<typeof AgentConversation> | undefined,
+	run: Action["overlap"],
+): VoiceChat | undefined {
 	const view = feed?.can.read?.view;
 	const send = feed?.can.send?.submit;
 	const stop = feed?.can.stop?.abort;
@@ -910,7 +920,7 @@ function chatOf(feed: Held<typeof AgentConversation> | undefined, run: Action["o
 		run,
 		// What the person says while the agent works reaches it at its next step, as a press of Send does (a message
 		// that interrupts stops the run first: `voice/transcripts.ts`).
-		send: (text, requestId) => callValue(run, (ctx) => send({ parts: [text], whenBusy: "steer", requestId }, ctx)),
+		...transcriptSender(host, (args) => callValue(run, (ctx) => send(args, ctx))),
 		stop: async () => {
 			if (stop !== undefined) await callValue(run, (ctx) => stop(ctx));
 			return { restored: [] };
