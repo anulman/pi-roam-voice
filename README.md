@@ -22,7 +22,7 @@ voice mode is on, the conversation's prompt asks for short spoken answers.
 - **Your voice:** Your settings → Voice: the voice (a tap plays it), the language it speaks, the speed, and the pause before what you said is sent. These are your preferences:
   the same in every conversation and on every browser.
 - **After a page reload:** The Restore card says when Voice will start unmuted. Tap **Restore** to start a new session, even if you were previously muted, or **Dismiss** to leave Voice off. A network reconnect in the same page does not unmute you.
-- **Headset mute:** Where the browser exposes microphone controls, the headset can mute and unmute Voice. If you mute on screen, use the on-screen button to unmute.
+- **Headset mute:** Where supported, a headset can mute and unmute Voice. If you mute on screen, use the on-screen button to unmute. With matching Audio, also tap **Unmute** in Voice if you were headset-muted when music gave way to background silence or when the silent loop started with unknown page visibility. That mute stays protected after you return. A system reset can look like a headset press. Outside this case, including ordinary hidden idle startup and a later separate headset mute, it can still activate the microphone unintentionally.
 - **On a phone:** the tap that turns voice mode on also unlocks the audio (iOS Safari plays audio only after a tap).
   The screen stays on while voice mode runs, where the browser can keep it on. If the browser holds the audio back
   after a locked screen, tap in the active conversation to let it play.
@@ -61,7 +61,7 @@ Voice works on its own when Audio is absent or switched off. To share playback, 
 first. In **Plugins → Add plugin**, enter:
 
 ```text
-https://github.com/anulman/pi-roam-audio@704584dee4007f264ae1009599e967ddd84e51f8
+https://github.com/anulman/pi-roam-audio@da183adb9de6a9354b47c19e33d5d6eb9491e27c
 ```
 
 Then install this Voice fork and the playback client from their HTTPS GitHub addresses with `@` and a
@@ -73,7 +73,9 @@ With matching pins, Audio owns microphone access, the duplex session, headset ac
 playback graph and settings previews. Voice sends speech commands and handles room audio, transcripts
 and mute intent. Neither Voice nor the playback client receives a browser context or microphone stream.
 Stopping Voice releases its microphone and speech graph even if music continues. Losing the active
-provider stops Voice rather than reopening the microphone through another route. Unmuting never starts music.
+provider stops Voice rather than reopening the microphone through another route. Unmuting never starts music. Stopping Voice ends background silence without clearing paused music.
+
+**A lock-screen Pause can start music.** While the silent MP3 is actually playing for a paused song, either Play or Pause delivered through the owned media controls resumes that song. A system-generated Pause can do this without a button press. If the system has already paused or interrupted the player, Pause won’t resume it. Pause in Music or chat never acts as Play.
 
 ## The speech server
 
