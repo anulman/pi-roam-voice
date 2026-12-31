@@ -600,6 +600,9 @@ export class VoiceEngine {
 	get muted(): boolean {
 		return this.#driver?.muted ?? this.#stoppedMuted;
 	}
+	get restoreMute(): boolean | "headset" {
+		return this.#output?.active?.headsetMuted ? "headset" : this.muted;
+	}
 
 	/**
 	 * Mutes or unmutes the microphone (voice mode stays on). Muting lets the room finish what it heard of an
@@ -607,6 +610,7 @@ export class VoiceEngine {
 	 */
 	setMuted(muted: boolean): void {
 		if (this.#held && !muted) return;
+		if (this.#output?.startMuted === "headset") this.#output.startMuted = true;
 		this.diagnostics.emit(muted ? "voice.manual-mute" : "voice.manual-return");
 		this.#driver?.dispatch({ type: "mute", muted });
 	}
@@ -617,7 +621,17 @@ export class VoiceEngine {
 	}
 
 	/** Starts listening; call from a user gesture (microphone permission, audio playback). */
-	async start({ duplex = false, trusted = false, muted = false, inputId = this.selectedInput } = {}): Promise<void> {
+	async start({
+		duplex = false,
+		trusted = false,
+		muted = false,
+		inputId = this.selectedInput,
+	}: {
+		duplex?: boolean;
+		trusted?: boolean;
+		muted?: boolean | "headset";
+		inputId?: string;
+	} = {}): Promise<void> {
 		if (!this.outputReady || this.#devicePhase !== "stopped") return;
 		const capture = new AbortController();
 		this.#capture = capture;
@@ -656,7 +670,7 @@ export class VoiceEngine {
 					online: () => this.#socket?.readyState === WebSocket.OPEN,
 				},
 				duplex,
-				muted,
+				!!muted,
 			);
 			if (capture.signal.aborted) return;
 			this.#monitor();
@@ -1076,7 +1090,12 @@ export class VoiceEngine {
 			this.#me = event.you.id;
 			this.#members = members;
 			if (this.#rejoin) return;
-			if (first && this.#output?.startMuted && this.muted) this.#driver?.dispatch({ type: "mute", muted: true });
+			if (first && this.#output?.startMuted && this.muted)
+				this.#output.active?.dispatch({
+					type: "mute",
+					muted: true,
+					headset: this.#output.startMuted === "headset",
+				});
 			this.#sendPause();
 			if (this.#producer()) this.#sendConfig();
 			// Joined mid-utterance: its remaining audio follows.

@@ -19,10 +19,11 @@ export type DuplexCommand =
 	| { type: "cancel"; reason: string; bargeIn: boolean }
 	| { type: "finish" | "return" | "deny" | "unblock" }
 	| { type: "disconnect"; forbidden: boolean }
-	| { type: "mute"; muted: boolean };
+	| { type: "mute"; muted: boolean; headset?: boolean };
 export type DuplexDriver = {
 	readonly signal: AbortSignal;
 	readonly muted: boolean;
+	readonly headsetMuted?: boolean;
 	readonly inputRequested: boolean;
 	readonly capturedInput?: string;
 	readonly speaking: boolean;
