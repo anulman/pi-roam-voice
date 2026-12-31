@@ -257,6 +257,11 @@
 	overflow-wrap: anywhere;
 }
 .statusPopup a {
+	display: block;
+	max-inline-size: min(18ch, 100%);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	color: inherit;
 	text-decoration: underline;
 	text-underline-offset: 3px;
