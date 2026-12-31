@@ -169,11 +169,14 @@ function remember(set: Set<string>, key: string): void {
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Why voice mode could not start, in words that say what to do (the microphone's refusal, a page without https). */
-export function microphoneError(error: unknown): string {
+export function microphoneError(error: unknown, selected = false): string {
 	const name = error instanceof Error || error instanceof DOMException ? error.name : "";
 	if (name === "NotAllowedError" || name === "SecurityError")
 		return "The microphone is not allowed: allow it for this site in the browser's settings, then tap again";
-	if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone found";
+	if (name === "NotFoundError" || name === "OverconstrainedError")
+		return selected
+			? "Selected microphone unavailable. Reconnect it or ask for audio devices to choose another microphone."
+			: "No microphone found";
 	if (name === "NotReadableError") return "The microphone is in use by another app";
 	if (typeof navigator !== "undefined" && navigator.mediaDevices === undefined)
 		return "The microphone needs the page over https";
@@ -676,7 +679,7 @@ export class VoiceEngine {
 			this.#monitor();
 			await this.#lockScreen();
 		} catch (error) {
-			if (!capture.signal.aborted) this.#fail(microphoneError(error));
+			if (!capture.signal.aborted) this.#fail(microphoneError(error, !!inputId));
 			return;
 		}
 		if (capture.signal.aborted) return;

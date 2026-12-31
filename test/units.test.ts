@@ -103,6 +103,9 @@ describe("the microphone's refusals", () => {
 		const busy = new Error("busy");
 		busy.name = "NotReadableError";
 		assert.match(microphoneError(busy), /in use/);
+		const missing = new DOMException("private-id", "OverconstrainedError");
+		assert.match(microphoneError(missing, true), /ask for audio devices/);
+		assert.equal(microphoneError(missing), "No microphone found");
 	});
 });
 
