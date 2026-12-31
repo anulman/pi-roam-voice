@@ -79,7 +79,7 @@ Voice works alone. For the [earlier public Git recipe](https://github.com/anulma
 **Compatibility in this build:** Audio can come from `npm:pi-roam-audio@^0.10.0` (stable 0.10.x) or the matching Git source below. This is a compatibility reference, not a publication announcement. Check release availability and the matched Voice commit before installing. Voice itself is Git-only: use the reviewed downstream HTTPS URL and full commit from the same release, not stock Voice or the earlier pin above.
 
 ```text
-https://github.com/anulman/pi-roam-audio@167c3a84130a127f7d0ef6955adaeb3e7fe18ede
+https://github.com/anulman/pi-roam-audio@deca06d73c538bb9718dcd39d530d0f59107c11f
 ```
 
 Install Audio first, then this fork, then optional Music from the matched release. Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
