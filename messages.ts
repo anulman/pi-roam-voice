@@ -105,7 +105,7 @@ export const messages = voicePlugin.messages({
 		activeIn: "Voice is active in",
 		mutedIn: "Voice is muted in",
 		anotherChat: "another chat",
-		moveHere: "Move it here",
+		moveHere: "Move here",
 		voiceOn: "Turn voice mode on",
 		voiceOff: "Turn voice mode off",
 		stopSpeaking: "Stop speaking",

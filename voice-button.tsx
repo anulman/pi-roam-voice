@@ -241,7 +241,9 @@ function MoveVoice({ active, target }: { active: Room; target: Room | undefined 
 	if (!source?.running) return null;
 	return (
 		<span className={styles.away} data-voice-away="" aria-live="polite">
-			{label} {link}.{" "}
+			{source.muted ? <MicOffIcon /> : <MicIcon />}
+			<span>{label}</span>
+			{link}
 			<button
 				type="button"
 				disabled={!canMove(source, target)}
