@@ -245,6 +245,7 @@ export class VoiceEngine {
 	#holdRoom() {
 		if (!this.#output?.participant.hold || this.#rejoin) return false;
 		if (this.#held) return true;
+		if (this.#output.participant.continuity?.state === "held") return false;
 		const driver = this.#output.active;
 		if (!driver?.muted || driver.inputRequested || !this.#proof.enrolled) return false;
 		if (this.#output.participant.hold(driver.signal)) return true;
@@ -295,6 +296,7 @@ export class VoiceEngine {
 			if (this.#held) this.#retireRoom();
 		};
 		participant.monitor(driver.signal, {
+			pageIndependent: () => this.canReattach(participant),
 			check,
 			hold: () => {
 				if (!check()) return false;
@@ -360,7 +362,8 @@ export class VoiceEngine {
 	}
 	get outputReady() {
 		const output = this.#output;
-		return output !== null && (!output?.participant.continuity || output.participant.continuity.state === "live");
+		const state = output?.participant.continuity?.state;
+		return output !== null && (!state || state === "live" || (state === "held" && !!output?.active && !this.#held));
 	}
 	canReattach(participant: OutputParticipant | null | undefined) {
 		if (
@@ -530,6 +533,7 @@ export class VoiceEngine {
 	#dropped = 0;
 	#logTimer: ReturnType<typeof setTimeout> | undefined;
 	#flushing = false;
+	#checkRoom?: () => void;
 	readonly #onHide = (event: Event): void => {
 		this.diagnostics.emit(
 			event.type === "pagehide" ? "voice.hide.exit" : document.hidden ? "voice.hide" : "voice.hide.return",
@@ -548,6 +552,7 @@ export class VoiceEngine {
 		// may have been suspended.
 		if (!this.#running) return;
 		this.#log("page visible again");
+		this.#checkRoom?.();
 		void this.#lockScreen();
 	};
 
@@ -824,6 +829,7 @@ export class VoiceEngine {
 		this.#freshInput = false;
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = false;
+		this.#checkRoom = undefined;
 		this.#phaseChanged("stopping");
 		if (this.managed) this.#releaseCapture();
 		clearTimeout(this.#reconnect);
@@ -920,8 +926,8 @@ export class VoiceEngine {
 		const release = this.#driver?.policyGuard();
 		const onForbidden = () => {
 			if (capture !== this.#capture) return;
+			if (this.#output) return this.stop("authority");
 			this.#ownerRoom = undefined;
-			this.#output?.active?.dispatch({ type: "deny" });
 			release?.();
 		};
 		void this.#room.address(onForbidden).then(
@@ -962,9 +968,9 @@ export class VoiceEngine {
 			}
 			try {
 				if (typeof event.data === "string" && event.data.startsWith(prefix)) {
-					const held = this.#held;
+					const enrolled = this.#proof.enrolled || this.#held;
 					if (!this.#proof.receive(event.data.slice(prefix.length))) {
-						if (held) this.stop("proof");
+						if (enrolled) this.stop("proof");
 					} else if (this.#rejoin && this.#proof.hold()) {
 						this.#rejoin.resolve(this.#proof.verify(socket));
 					}
@@ -996,8 +1002,9 @@ export class VoiceEngine {
 			this.diagnostics.emit("voice.room.error");
 			this.#log("socket error");
 		};
-		socket.onclose = (event) => {
+		const closed = (event: Pick<CloseEvent, "code" | "reason">) => {
 			if (this.#socket !== socket || !this.#running) return;
+			this.#checkRoom = undefined;
 			this.diagnostics.emit(
 				event.code === UNSET_CODE
 					? "voice.unset"
@@ -1038,6 +1045,11 @@ export class VoiceEngine {
 			const why = event.reason === "" ? "" : `: ${event.reason}`;
 			this.#report(unset ? event.reason : `Speech service disconnected${code}${why}; reconnecting`, true);
 			this.#reconnect = setTimeout(() => this.#running && this.#connect(), unset ? UNSET_RETRY_MS : 2000);
+		};
+		socket.onclose = closed;
+		this.#checkRoom = () => {
+			if (socket.readyState !== WebSocket.CLOSED) return;
+			setTimeout(() => closed({ code: 1006, reason: "" }), 0);
 		};
 	}
 
@@ -1087,7 +1099,7 @@ export class VoiceEngine {
 	}
 
 	#denyReturn() {
-		if (this.#held) return this.stop("authority");
+		if (this.#held || this.#proof.enrolled) return this.stop("authority");
 		this.#proof.end();
 		this.#ownerRoom = undefined;
 		this.#awaitingOwner = true;
@@ -1135,7 +1147,7 @@ export class VoiceEngine {
 			}
 			const same = event.room === this.#ownerRoom && event.you.id === this.#me;
 			const returning = this.#awaitingOwner && same;
-			if (this.#rejoin && !same) {
+			if ((this.#rejoin || (this.#awaitingOwner && this.#ownerRoom)) && !same) {
 				this.stop("authority");
 				return;
 			}
@@ -1144,6 +1156,7 @@ export class VoiceEngine {
 				this.#output?.active?.dispatch({ type: "deny" });
 			}
 			const first = !this.#ownerRoom;
+			const driver = this.#output?.active;
 			this.#ownerRoom = event.room;
 			this.#phaseChanged("active");
 			this.#awaitingOwner = false;
@@ -1161,6 +1174,8 @@ export class VoiceEngine {
 				this.diagnostics.emit("voice.welcome.verified");
 				this.#output?.active?.dispatch({ type: "return" });
 			}
+			if ((first || returning) && driver && !driver.signal.aborted && driver === this.#output?.active && !this.#held)
+				driver.roomReady?.();
 		} else if (event.type === "member_joined" || event.type === "member_updated" || event.type === "member_left") {
 			const { member } = event;
 			if (!validMember(member, event.type === "member_left")) {
@@ -1282,7 +1297,7 @@ export class VoiceEngine {
 			this.level = Math.min(1, Math.sqrt(sum / input.length) * 8);
 		}
 		const socket = this.#socket;
-		if (!this.#running || socket?.readyState !== WebSocket.OPEN) return;
+		if (!this.#running || this.#awaitingOwner || socket?.readyState !== WebSocket.OPEN) return;
 		const pcm = this.#resampler.push(input, sampleRate);
 		this.#interruption.tick();
 		const phase = this.#bargeInPhase();

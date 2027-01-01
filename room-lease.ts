@@ -35,6 +35,14 @@ export function deployment(list: SourcesListing, switches: SwitchProjection, owe
 			artifact = source?.running;
 		const rows = switches.filter((row) => row.plugin === plugin);
 		if (
+			name === "music" &&
+			!sources.length &&
+			!rows.length &&
+			!owed.plugins[plugin] &&
+			!owed.repositories.some((row) => ids.some((id) => id === row.repository))
+		)
+			continue;
+		if (
 			sources.length !== 1 ||
 			!source?.admitted ||
 			source.shadows.length ||

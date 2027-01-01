@@ -130,6 +130,24 @@ describe("voice transcripts waiting for the conversation", () => {
 		return { ...fake, queue, errors, setTarget };
 	};
 
+	it("preserves every waiting final across an extended page outage", async () => {
+		const { target, queue, setTarget, errors, calls, next } = setup();
+		setTarget(undefined);
+		const words = Array.from({ length: 14 }, (_, i) => `message ${i}`);
+		for (const text of words) queue.push(text);
+		await queue.flush();
+		assert.equal(queue.size, words.length);
+		setTarget(target);
+		const done = queue.flush();
+		for (const _ of words) (await next()).resolve();
+		await done;
+		assert.deepEqual(
+			calls,
+			words.map((text) => `send ${text}`),
+		);
+		assert.deepEqual(errors, []);
+	});
+
 	it("sends one at a time in the order spoken, stopping the busy run before each, as the Stop button", async () => {
 		const { queue, calls, next, maxInFlight } = setup({ busy: true });
 		queue.push("one");

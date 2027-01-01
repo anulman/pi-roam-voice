@@ -9,6 +9,7 @@ import { PendingTranscripts } from "../voice/transcripts.ts";
 
 class Room {
 	static OPEN = 1;
+	static CLOSED = 3;
 	readyState = 1;
 	sent: string[] = [];
 	onmessage?: (event: { data: string | ArrayBuffer }) => void;
@@ -55,6 +56,7 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 		});
 	}
 	const events: string[] = [];
+	const ready: string[][] = [];
 	const engine = new VoiceEngine(
 		{ address: async (deny) => (addresses++ && rejoin ? rejoin(deny) : "/test") },
 		() => undefined,
@@ -85,6 +87,9 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 				},
 				speaking: false,
 				prepare() {},
+				roomReady() {
+					ready.push([...events]);
+				},
 				async probe() {},
 				async start(c, _input, quiet) {
 					muted = !!quiet;
@@ -107,10 +112,43 @@ function setup(t: TestContext, rejoin?: (deny: () => void) => Promise<string>, p
 		await engine.start();
 		await Promise.resolve();
 		room.event(welcome);
-		return { engine, participant, room, proof, client, events, page, start, latest: () => room, opens: () => opened };
+		return {
+			engine,
+			participant,
+			room,
+			proof,
+			client,
+			events,
+			ready,
+			page,
+			start,
+			latest: () => room,
+			opens: () => opened,
+		};
 	}
 	return start();
 }
+
+it("blocked playback can recover, but a late wake cannot undo Stop", async (t) => {
+	const { engine, client, events, opens, room } = await setup(t);
+	client.emit({ type: "blocked" });
+	assert.ok(engine.audioBlocked);
+	engine.unblock();
+	client.emit({ type: "ready" });
+	assert.ok(engine.running);
+	assert.equal(engine.audioBlocked, false);
+
+	client.emit({ type: "blocked" });
+	engine.unblock();
+	assert.equal(events.filter((event) => event === "unblock").length, 2);
+	engine.stop("button");
+	client.emit({ type: "ready" });
+	client.emit({ type: "blocked" });
+	assert.equal(engine.running, false);
+	assert.equal(engine.audioBlocked, false);
+	assert.equal(room.readyState, 3);
+	assert.equal(opens(), 1);
+});
 
 it("a fresh start does not inherit mute or override a new mute before welcome", async (t) => {
 	const { engine, latest } = await setup(t);
@@ -299,7 +337,7 @@ async function muted(t: TestContext, address = async (_deny: () => void) => "/fr
 }
 for (const order of ["speech first", "Chord first", "while verifying", "closing", "error first"])
 	it(`rejoins muted on the original duplex: ${order}`, async (t) => {
-		const { engine, room, proof, client, events, latest, opens } = await muted(t);
+		const { engine, room, proof, client, events, latest, opens, ready } = await muted(t);
 		if (order === "closing") room.readyState = 2;
 		if (order === "error first") room.onerror?.();
 		if (order !== "speech first" && order !== "error first") assert.ok(proof.hold());
@@ -324,6 +362,7 @@ for (const order of ["speech first", "Chord first", "while verifying", "closing"
 		assert.ok(!events.includes("start") && !events.includes("human"));
 		next.event(nonce);
 		assert.ok(await result);
+		assert.equal(ready.length, 1);
 		proof.release();
 		assert.ok(engine.muted && engine.running);
 		assert.equal(opens(), 1);
@@ -460,3 +499,104 @@ it("capture failure drops the offline queue before a new start", async (t) => {
 	assert.equal(engine.waiting, 0);
 	engine.stop();
 });
+
+it("signals only the current owner after applying startup mute", async (t) => {
+	const { engine, room, ready, latest } = await setup(t);
+	assert.deepEqual(ready, [[]]);
+	room.event(welcome);
+	engine.stop();
+	await engine.start({ duplex: true, trusted: true, muted: true });
+	await Promise.resolve();
+	room.readyState = Room.OPEN;
+	room.event(welcome);
+	assert.equal(ready.length, 1);
+	latest().event(welcome);
+	assert.equal(ready.length, 2);
+	assert.equal(ready.at(-1)?.at(-1), "mute");
+	engine.stop();
+	await engine.start();
+	await Promise.resolve();
+	latest().event({ ...welcome, members: [] });
+	assert.equal(ready.length, 2);
+	engine.stop();
+});
+for (const same of [true, false])
+	it(`room readiness after reconnect, matching owner: ${same}`, async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const { engine, room, ready, latest } = await setup(t);
+		room.close();
+		t.mock.timers.tick(2000);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.notEqual(room, latest());
+		assert.equal(ready.length, 1);
+		latest().event(same ? welcome : { ...welcome, room: "foreign" });
+		assert.equal(ready.length, same ? 2 : 1);
+		if (same) assert.equal(ready.at(-1)?.at(-1), "return");
+		else assert.equal(engine.running, false);
+		engine.stop();
+	});
+
+for (const action of ["return", "stop", "policy", "revoke", "demote", "mute"])
+	it(`a live room keeps sending and receiving across a long page outage: ${action}`, async (t) => {
+		const { room, proof, engine, client, opens, events } = await setup(t, undefined, true);
+		room.event(`${prefix}ready`);
+		t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 5000 });
+		room.event({ type: "speech_start" });
+		room.event({ type: "final", text: "Keep this.", ms: 1 });
+		assert.equal(engine.waiting, 1);
+		assert.ok(proof.pageIndependent?.());
+		t.mock.timers.tick(120000);
+		assert.equal(engine.waiting, 1);
+		const speak = () => client.emit({ type: "input", rate: 16000, samples: new Float32Array(1600) });
+		speak();
+		const sent: unknown = room.sent.at(-1);
+		assert.ok(sent instanceof Int16Array);
+		room.event({ type: "tts_start", id: "id", sampleRate: 22050 });
+		room.event(new Uint8Array([1, 2, 105, 100, 0, 64, 0, 0]).buffer);
+		assert.ok(events.includes("agent"));
+		if (action === "stop") engine.stop("button");
+		if (action === "mute") engine.setMuted(true);
+		if (action === "revoke") room.event(`${prefix}ended`);
+		if (action === "demote") room.event({ type: "member_updated", member: { ...self, role: "guest" } });
+		if (action === "policy") room.onclose?.({ code: 1008, reason: "" });
+		assert.equal(engine.running, action === "return" || action === "mute");
+		assert.equal(opens(), 1);
+		if (action !== "return") {
+			const before = room.sent.length;
+			speak();
+			assert.equal(room.sent.length, before);
+		}
+		engine.stop();
+	});
+
+for (const action of ["closed", "healthy", "policy", "stop"])
+	it(`foreground after a missing close notification: ${action}`, async (t) => {
+		const { room, engine, latest, opens, page, client } = await setup(t);
+		room.event(`${prefix}ready`);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		page.visibilityState = "hidden";
+		page.hidden = true;
+		page.dispatchEvent(new Event("visibilitychange"));
+		if (action !== "healthy") room.readyState = 3;
+		page.hidden = false;
+		page.visibilityState = "visible";
+		page.dispatchEvent(new Event("visibilitychange"));
+		if (action === "policy") room.onclose?.({ code: 1008, reason: "" });
+		if (action === "stop") engine.stop();
+		t.mock.timers.tick(1);
+		t.mock.timers.tick(5000);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(opens(), 1);
+		if (action === "closed") {
+			assert.notEqual(latest(), room);
+			const speak = () => client.emit({ type: "input", rate: 16000, samples: new Float32Array(1600) });
+			speak();
+			assert.equal(latest().sent.length, 0);
+			latest().event(welcome);
+			speak();
+			const frame: unknown = latest().sent.at(-1);
+			assert.ok(frame instanceof Int16Array);
+		} else assert.equal(latest(), room);
+		assert.equal(engine.running, action === "closed" || action === "healthy");
+		engine.stop();
+	});

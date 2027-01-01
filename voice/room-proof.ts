@@ -1,5 +1,6 @@
 export const prefix = "pi-room-proof:";
 export type Monitor = {
+	pageIndependent?(): boolean;
 	check(): boolean;
 	hold(): boolean;
 	verify(signal?: AbortSignal): Promise<boolean>;

@@ -17,9 +17,9 @@ In Pi Roam’s Docs tools, read the installed READMEs by name: `anulman.music`, 
 
 **Upgrade notice:** This Git-only fork distributes plugin source, not server executables or the upstream Rust build. A previously enabled **Run it here** service can automatically fetch and run the new official [upstream executable](https://github.com/badlogic/pi-roam-voice/tree/bc88bd6305ac85f8832a03f42a58d0303408f847) on restart, even with no active call. Plan for downtime, a roughly 10 MB executable and a 21 MB end-of-speech model. The old cached executable may be removed. Keep a verified rollback copy. See [server source](https://github.com/badlogic/pi-roam-voice/tree/47cffc44662b13a27e6de44935b770449efc2486/speech) and [third-party terms](THIRD-PARTY-NOTICES.md). The executable includes Pipi and Supertonic-derived preset voices even without downloading Qwen. Qwen weights require a separate choice. Use only authorized voices and disclose synthetic speech where published. An older API 1 server need not support Add a voice or model management. Do not change a remote address without verifying trust and rotating its token; use HTTPS. Opening Global speech settings can adopt an administrator’s prior voice for everyone.
 
-For managed recording use Audio 0.10.1 or its matched Git build. Shared playback with this Voice requires Audio 0.10.1 and Music 0.18.1 or their matched Git builds. Update both npm adapters before switching Voice. Audio 0.10.0 still allows Voice alone with file import but not managed recording. Stop calls and reload pages after updates.
+For recovery testing with shared playback, use the matching Git builds of Audio and Music. Earlier packages lack the recovery protocol. Managed recording requires Audio 0.10.1 or its matched Git build. Audio 0.10.0 still allows Voice alone with file import but not managed recording. Stop calls and reload pages after updates.
 
-> **Background audio in this build:** When Voice is playing silence for a paused song, a [lock-screen Pause](#optional-shared-playback) can resume music, even without a button press. Pause in Music or chat never does this. The earlier public Git recipe predates this change.
+> **iOS with the matching Audio update:** When Voice is playing silence for a paused song, a [native Pause](#optional-shared-playback) (even in the foreground) can resume music, even without a button press. Pause in Music or chat never does this. The earlier public Git recipe predates this change.
 >
 > **Microphone privacy:** If already headset-muted when music gives way to silence or when silence starts with unknown page visibility, tap **Unmute** in Voice. Elsewhere, a system reset can still look like a headset press and transmit without one. **Restore** can start Voice unmuted. Stop Voice before sensitive conversations. Synthetic tests only; do not use this experiment with a real microphone.
 
@@ -47,8 +47,8 @@ This fork uses the same plugin name as upstream. Install only one. Voice works a
   **Restore** requests that input again in the same tab and chat. A missing or unverifiable input fails instead of opening
   a different microphone. Choose another input or **Use system default microphone** to reset it. Device changes
   never unmute Voice. Audio can show the input reported by the browser, not a verified hardware route.
-- **After a page reload:** The Restore card says when Voice will start unmuted. Tap **Restore** to start a new session, even if you were previously muted, or **Dismiss** to leave Voice off. A network reconnect in the same page does not unmute you.
-- **Headset mute:** Where supported, a headset can mute and unmute Voice. If you mute on screen, use the on-screen button to unmute. With matching Audio, also tap **Unmute** in Voice if you were headset-muted when music gave way to background silence or when the silent loop started with unknown page visibility. That mute stays protected after you return. A system reset can look like a headset press. Outside this case, including ordinary hidden idle startup and a later separate headset mute, it can still activate the microphone unintentionally.
+- **After a page reload:** The Restore card says when Voice will start unmuted. Tap **Restore** to start a new session, even if you were previously muted, or **Dismiss** to leave Voice off. A network reconnect in the same page does not unmute you. If only the page link drops, the authorized speech room stays live. You can keep talking and hear speech already in progress. Final transcripts wait in memory for the conversation link and keep their request IDs on retry. Stop, loss of access and closing the page end the session and clear unsent text.
+- **Headset mute:** Where supported, a headset can mute and unmute Voice. If you mute on screen, use the on-screen button to unmute. With matching Audio, also tap **Unmute** in Voice if you were headset-muted when the silent loop started or music gave way to silence. That mute stays protected after you return. A system reset can look like a headset press. Outside this case, including a later separate headset mute, it can still activate the microphone unintentionally.
 - **On a phone:** the tap that turns voice mode on also unlocks the audio (iOS Safari plays audio only after a tap).
   The screen stays on while voice mode runs, where the browser can keep it on. If the browser holds the audio back
   after a locked screen, tap in the active conversation to let it play.
@@ -68,10 +68,10 @@ The speech server binary comes from the upstream GitHub release branch at `bc88b
 
 Voice works alone. For the [earlier public Git recipe](https://github.com/anulman/pi-roam-music#install), use its complete set of pins.
 
-**Compatibility in this build:** Audio can come from `npm:pi-roam-audio@^0.10.1` (stable 0.10.x) or the matching Git source below. This is a compatibility reference, not a publication announcement. Check release availability and the matched Voice commit before installing. Voice itself is Git-only: use the reviewed downstream HTTPS URL and full commit from the same release, not stock Voice.
+**Compatibility in this build:** Test recovery with the matching Git source below. Voice without Music also supports `npm:pi-roam-audio@^0.10.1` with its earlier behavior. This is a compatibility reference, not a publication announcement. Check release availability and the matched Voice commit before installing. Voice itself is Git-only: use the reviewed downstream HTTPS URL and full commit from the same release, not stock Voice.
 
 ```text
-https://github.com/anulman/pi-roam-audio@f4e9bac7f928b3923b041078f13ee6dd0be7b796
+https://github.com/anulman/pi-roam-audio@aeca8de45fba4cd54cee17b8521c598b1df4a02d
 ```
 
 Install Audio first, then this fork, then optional Music from the matched release. Use one copy of each plugin. Branches, tags and folders do not qualify. Apply changes and reload the page.
@@ -81,9 +81,11 @@ With matching pins, Audio owns microphone access, the duplex session, headset ac
 playback graph and settings previews. Voice sends speech commands and handles room audio, transcripts
 and mute intent. Neither Voice nor the playback client receives a browser context or microphone stream.
 Stopping Voice releases its microphone and speech graph even if music continues. Losing the active
-provider stops Voice rather than reopening the microphone through another route. Unmuting never starts music. Stopping Voice ends background silence without clearing paused music.
+provider stops Voice rather than reopening the microphone through another route. Unmuting never starts music. Stopping Voice ends the silent loop without clearing paused music.
 
-**A lock-screen Pause can start music.** While the silent MP3 is actually playing for a paused song, either Play or Pause delivered through the owned media controls resumes that song. A system-generated Pause can do this without a button press. If the system has already paused or interrupted the player, Pause won’t resume it. Pause in Music or chat never acts as Play.
+With the iOS keepalive update in Audio, an authorized foreground start prepares playback. After the room confirms ownership, Audio can loop a local silent MP3 on iPhone and iPad while Voice is live and other owned playback is idle, paused, stopped or ended. This includes while muted and before locking. A desktop-mode iPad can look like a Mac; detection is best effort. This may light up playback controls, change audio focus, duck other apps or use extra battery. It cannot guarantee background execution or override an interruption. Stop Voice to end it. It does not grant microphone access. Other platforms no longer use this loop and may suspend sooner. Standalone Voice without Audio has no MP3 loop. Older Audio retains its own background behavior.
+
+**A native Pause can start music, even in the foreground.** While the silent MP3 is actually playing for a paused song, either Play or Pause delivered through the owned media controls resumes that song. A system-generated Pause can do this without a button press. If the system has already paused or interrupted the player, Pause won’t resume it. Pause in Music or chat never acts as Play.
 
 ## The speech server
 
