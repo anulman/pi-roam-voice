@@ -1,0 +1,54 @@
+name: Full plugin
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-plugin-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [typecheck, plugin, tests]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: plugin
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+      - name: Install locked dependencies outside the plugin
+        run: |
+          cp plugin/package{,-lock}.json .
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run ${{ matrix.suite }}
+        working-directory: plugin
+        run: |
+          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
+          case "${{ matrix.suite }}" in
+            typecheck)
+              tsc -p . --noEmit
+              ;;
+            plugin)
+              pi-roam plugin check .
+              ;;
+            tests)
+              files=(test/*.test.ts)
+              printf '%s\n' "${files[@]}"
+              node --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=1 --test-force-exit --test-timeout=180000 "${files[@]}"
+              ;;
+            *) exit 1 ;;
+          esac
