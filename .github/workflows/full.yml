@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [typecheck, plugin, tests]
+        suite: [typecheck, plugin, biome, tests]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +44,9 @@ jobs:
               ;;
             plugin)
               pi-roam plugin check .
+              ;;
+            biome)
+              biome check --error-on-warnings .
               ;;
             tests)
               files=(test/*.test.ts)
