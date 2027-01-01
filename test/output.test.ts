@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { PiRoamPrincipal, PluginSourceKey } from "@earendil-works/pi-roam/v1";
+import type { PiRoamPrincipal, PluginName, PluginSourceKey } from "@earendil-works/pi-roam/v1";
 import { BACKGROUND_CONTEXT, contribute, createHost, defineFacet, plugin } from "@earendil-works/pi-roam/v1";
 import type { ListedSource } from "@earendil-works/pi-roam/v1/server";
 import { approvedOutput } from "../output-source.ts";
+import { deployment } from "../room-lease.ts";
 import { Output, registerOutput, resolveOutput } from "../voice/output-facet.ts";
 import { npmAudio, outputRepository, outputRevision } from "../voice/output-source.ts";
 
 it("only allows the installed playback commit, not another ref at the same repository", () => {
-	const commit = "f4e9bac7f928b3923b041078f13ee6dd0be7b796";
+	const commit = "aeca8de45fba4cd54cee17b8521c598b1df4a02d";
 	const url = "https://github.com/anulman/pi-roam-audio";
 	const running = { kind: "git", url, ref: { kind: "commit" }, commit } as const;
 	const source: ListedSource = {
@@ -33,6 +34,24 @@ it("only allows the installed playback commit, not another ref at the same repos
 	const allowed = (changes: Partial<ListedSource>) =>
 		approvedOutput({ kind: "ready", sources: [{ ...source, ...changes }], updateChecks: null });
 	assert.equal(allowed({}), true);
+	const voice: ListedSource = {
+		...source,
+		source: "git:github.com/anulman/pi-roam-voice" as PluginSourceKey,
+		repository: "git-pi-roam-voice-qh6hfixjg3hei",
+		running: { ...running, url: "https://github.com/anulman/pi-roam-voice" },
+	};
+	const plugins = (...names: string[]) =>
+		names.map((plugin) => ({
+			plugin: plugin as PluginName,
+			switch: { kind: "free", on: true, from: "app" } as const,
+		}));
+	const routes = plugins("anulman.audio", "badlogic.voice");
+	const list = { kind: "ready", sources: [source, voice], updateChecks: null } as const;
+	const clean = { plugins: {}, repositories: [] };
+	assert(deployment(list, routes, clean));
+	assert(!deployment(list, [...routes, ...plugins("anulman.music")], clean));
+	assert(!deployment(list, routes, { ...clean, plugins: { "anulman.music": "on" } }));
+	assert(!deployment({ ...list, sources: [source] }, routes, clean));
 	assert.equal(approvedOutput({ kind: "ready", sources: [source, source], updateChecks: null }), false);
 	assert.equal(allowed({ running: { ...running, commit: "5a91e5608b56054cc873043d253a0fb05c85fa21" } }), false);
 	assert.equal(allowed({ running: { ...running, commit: "0".repeat(40) } }), false);

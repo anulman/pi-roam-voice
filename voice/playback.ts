@@ -37,7 +37,7 @@ export type PlaybackDeps = {
 	onPlaybackAudio: (samples: Float32Array, sampleRate: number) => void;
 	/** The output's loudness 0..1, smoothed (pibot's face amplitude). */
 	onLevel: (level: number) => void;
-	/** The watchdog ended a stream whose context does not run. */
+	/** The watchdog ended a stream whose scheduled audio did not finish. */
 	onStalled: (context: AudioContext) => void;
 	/** The playback context changed state (also called once when it is created). */
 	onContextState: (context: AudioContext) => void;
@@ -457,7 +457,7 @@ export class SpeechPlayback {
 			this.#clearActivePcmStream(true);
 			this.#deps.onSpeakingChange(false);
 			this.#deps.setMicInputBlockedUntil(Date.now() + 500);
-			if (context.state !== "running") this.#deps.onStalled(context);
+			this.#deps.onStalled(context);
 		}, remainingMs + WATCHDOG_SLACK_MS);
 	}
 }

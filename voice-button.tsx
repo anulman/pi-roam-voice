@@ -49,7 +49,7 @@ import {
 	VoiceService,
 	type Voices,
 } from "./contract.ts";
-import { DictateIcon, MicIcon, MicOffIcon, WaveIcon } from "./icons.tsx";
+import { DictateIcon, MicIcon, MicOffIcon, PlayIcon, WaveIcon } from "./icons.tsx";
 import { messages } from "./messages.ts";
 import { sendLog } from "./page-fetch.ts";
 import { voicePlugin } from "./plugin.ts";
@@ -521,7 +521,11 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 	useEffect(() => {
 		if (!blocked) return;
 		const touched = (event: Event) => {
-			if (event.target instanceof Element && event.target.closest("[data-passive-status]")) return;
+			if (
+				event.target instanceof Element &&
+				event.target.closest('[data-passive-status], [data-voice-stop], [data-voice-button="on"]')
+			)
+				return;
 			if (event.isTrusted && document.visibilityState === "visible" && engine.outputReady) engine.unblock();
 		};
 		addEventListener("pointerdown", touched, { capture: true });
@@ -557,6 +561,10 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 		if (tap !== "ask") wait(event.isTrusted);
 		if (tap !== "wait-quietly") sheet.open(SETUP);
 	};
+	const stop = () => {
+		remembered.delete(key);
+		engine.stop("button");
+	};
 	const toggle = (trusted: boolean) => {
 		switch (orbAction(engine, on)) {
 			case "unblock":
@@ -564,8 +572,7 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 			case "interrupt":
 				return engine.interrupt();
 			case "stop":
-				remembered.delete(key);
-				return engine.stop("button");
+				return stop();
 			case "start":
 				return startVoice(key, engine, trusted);
 		}
@@ -587,6 +594,19 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 				: `${title}. ${t(engine.speaks ? "voiceOff" : "dictateOff")}`;
 	return (
 		<span className={styles.control} data-voice={on ? phase : ready ? "off" : setup?.state}>
+			{action === "unblock" ? (
+				<IconButton
+					aria-label={t(engine.speaks ? "voiceOff" : "dictateOff")}
+					data-voice-stop=""
+					density="default"
+					hierarchy="tertiary"
+					onClick={(event) => {
+						if (event.isTrusted && engine.running) stop();
+					}}
+				>
+					<PlayIcon playing />
+				</IconButton>
+			) : null}
 			{on ? (
 				<IconButton
 					aria-label={engine.inputRequested ? t("mute") : t("unmute")}
@@ -602,7 +622,7 @@ function VoiceControl({ room, engine }: { room: Room; engine: VoiceEngine }) {
 					{engine.muted ? <MicOffIcon /> : <MicIcon />}
 				</IconButton>
 			) : null}
-			<Tooltip.Root>
+			<Tooltip.Root key={action === "unblock" ? "retry" : "orb"}>
 				<Tooltip.Trigger
 					render={
 						<IconButton

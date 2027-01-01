@@ -118,7 +118,7 @@ export class PendingTranscripts {
 			clearTimeout(this.#carryTimer);
 			text = [...this.#carried.splice(0), text].join("\n\n");
 		}
-		const limit = this.#options.limit ?? 10;
+		const limit = this.#options.limit ?? Infinity;
 		if (this.#items.length >= limit) {
 			// The one being sent may already be placed; the next oldest goes.
 			const dropAt = this.#items.length > 1 ? 1 : 0;
